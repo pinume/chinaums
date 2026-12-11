@@ -87,7 +87,7 @@ async function run() {
       }
       throw new Error(operation);
     };
-    const promise = context.CHINAUMS_MONTHLY_RUNNER.run({months:[months[0]],gate:{},invoke,
+    const promise = context.CHINAUMS_MONTHLY_RUNNER.run({months:[months[0]],reportType:'trade-audit',gate:{},invoke,
       checkpoint:async()=>{},sleep:async()=>{},transition:async event=>events.push({...event})});
     const result = await promise;
     assert.equal(result[0].remoteTaskId, 'new-task');

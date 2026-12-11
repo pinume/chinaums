@@ -33,7 +33,6 @@ const prior = {
 };
 prior.months[months[0].key].downloadStatus = "REQUESTED";
 prior.months[months[0].key].downloadedFileName = "already-clicked.xlsx";
-context.CHINAUMS_AUTH = { classify: () => ({ status: "logged_in", confidence: "high" }) };
 if (!stopAtSubmit && !unknownSubmit) context.CHINAUMS_MONTHLY_RUNNER = {
   yearToDateMonths: context.CHINAUMS_MONTHLY_RUNNER.yearToDateMonths,
   fullYearRange: context.CHINAUMS_MONTHLY_RUNNER.fullYearRange,
@@ -55,7 +54,6 @@ let submits = 0;
 let downloadRuns = 0;
 let adapterInjections = 0;
 let latest;
-let archived;
 const closedTabs = [];
 context.CHINAUMS_DOWNLOAD_RUNNER = { run: async (args) => {
   downloadRuns += 1;
@@ -77,7 +75,7 @@ context.CHINAUMS_DOWNLOAD_RUNNER = { run: async (args) => {
   await args.transition({ status: "WAITING_GENERATION", found: 0, expected: expectedCount, ready: 0 });
   for (const month of args.submittedMonths) await args.transition({status: "DOWNLOAD_COMPLETED", month: month.month, fileName: `${month.month}.xlsx`, downloadId: 7});
 } };
-const tab = { id: 1, url: trade ? "https://service.chinaums.com/uisportal/index_r" : "https://service.chinaums.com/uisportal/accountCheckDetailQry/toDetail", status: "complete" };
+const tab = { id: 1, url: trade ? "https://service.chinaums.com/uisportalfront/#/auditOfTrade2026" : "https://service.chinaums.com/uisportal/accountCheckDetailQry/toDetail", status: "complete" };
 context.chrome = {
   tabs: { update: async (id, props) => { assert.equal(id, 1); assert.equal(props.active, true); }, get: async (id) => id === 8 ? { id: 8, url: "chrome-extension://test/export.html" } : tab,
     getCurrent: async () => ({ id: 2 }), remove: async (id) => { closedTabs.push(id); } },
@@ -85,15 +83,7 @@ context.chrome = {
   storage: { local: {
     get: async () => ({ activeExportRun: prior }),
     set: async (value) => {
-      if (value.archivedExportRuns) archived = value.archivedExportRuns;
       if (value.activeExportRun) latest = value.activeExportRun;
-      if (latest?.stage === "SUBMITTING" || latest?.status === "WAITING_GENERATION") {
-        const back = elements.get("#export-back");
-        assert.equal(back.attributes["aria-disabled"], "true");
-        let prevented = false;
-        back.listeners.click({preventDefault() {prevented = true;}});
-        assert.equal(prevented, true, "return link must not interrupt an active export");
-      }
       if (stopAtSubmit && latest?.stage === "SUBMITTING") elements.get("#export-stop").listeners.click();
       if (["COMPLETED", "BLOCKED", "STOPPED"].includes(value.activeExportRun?.status)) complete(value.activeExportRun);
     }
@@ -106,9 +96,6 @@ context.chrome = {
       return [];
     }
     if (args[0] === (trade ? "__chinaumsTradeAuditAdapter" : "__chinaumsAccountDetailAdapter")) assert.equal(world, "ISOLATED");
-    if (args[0]?.reportType) return [{ frameId: 0, result: { isReportFrame: true } }];
-    if (typeof args[0] === "object") return [{ result: { isTopFrame: true, url: tab.url } }];
-    if (args.length === 1) return [{ result: true }];
     if (unknownSubmit) {
       if (args[1] === "query") return [{result: {status: "ready", count: 1,
         merchantNo, ...(trade ? {merchantId: "internal-id"} : {})}}];
@@ -138,10 +125,6 @@ const timer = setTimeout(() => { console.error("FAIL: resume did not finish"); p
 completed.then((state) => {
   assert.equal(elements.get("#export-result").hidden, false);
   assert.equal(elements.get("#export-close").disabled, false);
-  assert.equal(elements.get("#export-back").attributes["aria-disabled"], "false");
-  let prevented = false;
-  elements.get("#export-back").listeners.click({preventDefault() {prevented = true;}});
-  assert.equal(prevented, false, "terminal runs allow returning to the popup");
   assert.equal(elements.get("#export-pause").disabled, true);
   assert.equal(elements.get("#export-stop").disabled, true);
   if (stopAtSubmit) {
@@ -159,7 +142,6 @@ completed.then((state) => {
   const expectedTotal = trade ? 1 : months.length;
   assert.match(elements.get("#export-result-message").textContent, new RegExp(`${expectedTotal} / ${expectedTotal}`));
   assert.notEqual(state.runId, prior.runId);
-  assert.equal(archived[0].runId, prior.runId);
   if (prior.status === "WAITING_GENERATION") assert.deepEqual(closedTabs, [8]);
   assert.equal(downloadRuns, 1);
   assert.equal(state.merchantNo, merchantNo);
@@ -168,6 +150,6 @@ completed.then((state) => {
   assert.equal(state.logs.filter((message) => message.startsWith("暂存接口暂未确认")).length, 1,
     "unchanged polling results must not spam the log");
   console.log(unknownSubmit ? `PASS: ${trade ? "trade" : "account"} export entry reconciles UNKNOWN tasks and persists exact identity without replay`
-    : `PASS: ${prior.status} starts a fresh run and archives old state`);
+    : `PASS: ${prior.status} starts a fresh run`);
 }).catch((error) => { console.error(error); process.exitCode = 1; })
   .finally(() => clearTimeout(timer));

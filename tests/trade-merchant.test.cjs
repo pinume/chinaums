@@ -4,8 +4,8 @@ const vm = require("node:vm");
 
 
 
-let token = "TEST_TOKEN";
 let queryMerchantId = "merchant-id";
+let merchantCalls = 0;
 let queryCalls = 0;
 let applyCalls = 0;
 let responseData = { success: true, code: "000000", message: "成功", data: null };
@@ -18,7 +18,7 @@ const respond = async (payload, endpoint, options) => {
       code: "000000",
       message: "成功",
       data: {
-        size: 500,
+        size: 1,
         current: payload.current,
         total: 1,
         pages: 1,
@@ -36,11 +36,20 @@ const respond = async (payload, endpoint, options) => {
 
 const context = vm.createContext({
   fetch: async (url, options) => {
+    if (url === "/uisportal/merInfoUser/relMerList") {
+      merchantCalls += 1;
+      assert.equal(options.method, "GET");
+      assert.equal(options.credentials, "same-origin");
+      return { ok: true, status: 200, json: async () => ({
+        respCode: "000000",
+        page: [{ mchntNo: "89813014812B1L3", userOrgCode: queryMerchantId, mchntName: "测试商户", useState: "1" }]
+      }) };
+    }
     assert.equal(options.method, "POST");
     assert.equal(options.credentials, "same-origin");
     assert.equal(options.headers["Content-Type"], "application/json");
     if (url === "/uisportal/api/userPortalVerify/init") return {ok:true,json:async()=>({
-      success: Boolean(token), code:"000000", data:"TEST_TOKEN"
+      success: true, code:"000000", data:"TEST_TOKEN"
     })};
     assert.equal(options.headers.userPortalToken, "TEST_TOKEN");
     const data = await respond(JSON.parse(options.body), url.replace("/uisportal/api/", ""), options);
@@ -49,7 +58,6 @@ const context = vm.createContext({
   Date,
   AbortController,
   AbortSignal,
-  localStorage: { getItem: (key) => { assert.equal(key, "userPortalVerifyToken"); return token; }, setItem: (key, value) => { assert.equal(key, "userPortalVerifyToken"); token = value; } },
   location: { protocol: "https:", hostname: "service.chinaums.com", pathname: "/uisportalfront/", hash: "#/auditOfTrade2026" },
   setTimeout,
   clearTimeout
@@ -77,7 +85,8 @@ async function ready(adapter) {
   });
   assert.equal(result.status, "accepted");
   assert.equal(result.source, "api");
-  assert.equal(queryCalls, 2, "submit must recheck merchant through queryList before applyExport");
+  assert.equal(queryCalls, 1, "submit must not repeat queryList");
+  assert.equal(merchantCalls, 1, "submit must recheck merchant through relMerList before applyExport");
   assert.equal(applyCalls, 1);
   assert.deepEqual(lastApply.payload, {
     merOrderId: "",
@@ -121,17 +130,6 @@ async function ready(adapter) {
   });
   assert.equal(result.status, "unknown");
 
-  token = "";
-  const applyBeforeToken = applyCalls;
-  result = await adapter("submitExport", {
-    gate,
-    targetMerchantId: "merchant-id",
-    operationDeadline: Date.now() + 30000
-  });
-  assert.equal(result.status, "blocked");
-  assert.equal(applyCalls, applyBeforeToken);
-  token = "TEST_TOKEN";
-
   assert.equal((await adapter("query", { start: "2026-02-30", end: "2026-03-01" })).status, "failed");
   const applyBeforeUnqueriedRange = applyCalls;
   result = await adapter("submitExport", {
@@ -142,5 +140,5 @@ async function ready(adapter) {
   assert.equal(result.status, "blocked", "invalid query must invalidate the previous query result");
   assert.equal(applyCalls, applyBeforeUnqueriedRange);
 
-  console.log("PASS: trade applyExport rechecks queryList merchant identity and needs no date/query/export/list UI controls");
+  console.log("PASS: trade applyExport rechecks relMerList merchant identity without duplicate queryList and needs no UI controls");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

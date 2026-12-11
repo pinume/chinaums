@@ -28,6 +28,45 @@ async function check(states, expectedError) {
   }
 }
 
+async function checkOnChangedImmediateWake() {
+  let listener = null;
+  let removed = false;
+  let sleeps = 0;
+  let completed = false;
+  const context = vm.createContext({
+    Date: { now: () => 0 },
+    chrome: {
+      downloads: {
+        onChanged: {
+          addListener: (fn) => { listener = fn; },
+          removeListener: (fn) => { if (fn === listener) removed = true; }
+        },
+        search: async (query) => {
+          assert.equal(query.id, 9);
+          return completed
+            ? [{ id: 9, filename: `/Downloads/${fileName}`, state: "complete", exists: true }]
+            : [{ id: 9, filename: "", state: "in_progress" }];
+        }
+      }
+    }
+  });
+  vm.runInContext(source, context);
+  const invoke = context.CHINAUMS_BROWSER_RUNNER.create({
+    chrome: context.chrome, host: "service.chinaums.com", tabId: 1,
+    now: () => 0, checkpoint: async () => {},
+    sleep: () => new Promise(() => { sleeps += 1; })
+  });
+  const pending = invoke("account-detail", "confirmDownload", { fileName, downloadId: 9 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert(listener, "must subscribe to chrome.downloads.onChanged");
+  completed = true;
+  listener({ id: 9, state: { current: "complete" } });
+  const result = await pending;
+  assert.equal(result.downloadId, 9);
+  assert.equal(sleeps, 1);
+  assert.equal(removed, true, "must remove onChanged listener after completion");
+}
+
 (async () => {
   await check([null, { id: 7, state: "in_progress", filename: "" }, { id: 7, state: "complete", exists: true }]);
   await check([{ id: 7, state: "interrupted", error: "NETWORK_FAILED" }], /NETWORK_FAILED/);
@@ -36,5 +75,6 @@ async function check(states, expectedError) {
   await check([{id:7,filename:"/Downloads/other.xlsx",state:"complete",exists:true}], /身份不一致/);
   await check([{id:7,state:"complete",exists:undefined}], /已被删除/);
   await check([null], /5 分钟内未确认下载完成/);
-  console.log("PASS: actual download completion, duplicate filenames, interruptions, missing files and timeout");
+  await checkOnChangedImmediateWake();
+  console.log("PASS: actual download completion, onChanged immediate wake, duplicate filenames, interruptions, missing files and timeout");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

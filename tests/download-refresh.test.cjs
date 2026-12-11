@@ -25,7 +25,8 @@ const apiRow = (index, statusCode, extra = {}) => ({
 });
 async function run(mode = 'success') {
   let snapshotCalls = 0;
-  const clicks = [], events = [];
+  const startNow = now;
+  const clicks = [], clickPolls = [], events = [];
   const result = CHINAUMS_DOWNLOAD_RUNNER.run({
     reportType: 'trade-audit',
     merchantNo,
@@ -52,10 +53,10 @@ async function run(mode = 'success') {
       }
       if (op === 'downloadTaskDirect') {
         assert.equal(mode, 'success');
-        assert.equal(snapshotCalls, 3, 'must not download before every API task is ready');
         assert(!clicks.includes(args.fileName));
         assert.equal(args.taskId, ids[clicks.length]);
         clicks.push(args.fileName);
+        clickPolls.push(snapshotCalls);
         return {status:'download_requested',downloadId:clicks.length};
       }
       if (op === 'confirmDownload') return {status:'download_completed', downloadId:clicks.length};
@@ -83,6 +84,8 @@ async function run(mode = 'success') {
   const rows = await result;
   assert.equal(snapshotCalls, 3);
   assert.deepEqual(clicks, names);
+  assert.deepEqual(clickPolls, [1, 2, 3], 'ready tasks should download immediately during polling');
+  assert.equal(now - startNow, 6000, 'initial generation polls should use 3s interval');
   assert.equal(rows.length, 3);
   const waiting = events.filter(event => event.status === 'WAITING_GENERATION');
   assert.deepEqual(waiting.map(event => [event.found, event.ready, event.remaining]), [[2,1,2],[3,2,1]]);

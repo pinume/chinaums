@@ -182,14 +182,12 @@ h1, h2, h3, h4, p { margin-top: 0; }
 }
 
 .status-positive,
-.status-line strong.status-positive,
-.detail-row strong.status-positive {
+.status-line strong.status-positive {
   color: var(--success);
 }
 
 .status-negative,
-.status-line strong.status-negative,
-.detail-row strong.status-negative {
+.status-line strong.status-negative {
   color: var(--warning);
 }
 
@@ -375,23 +373,6 @@ button:disabled {
   display: none;
 }
 
-.back-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: #8aa0be;
-  font-size: 12px;
-  font-weight: 400;
-  text-decoration: none;
-  transition: color 0.15s;
-  flex-shrink: 0;
-}
-
-.back-link:hover {
-  color: #ffffff;
-  text-decoration: underline;
-}
-
 .prepare-content {
   display: grid;
   max-width: 960px;
@@ -431,46 +412,6 @@ button:disabled {
   padding: 0 12px;
   font-size: 12px;
   border-radius: 4px;
-}
-
-.overview-grid {
-  display: grid;
-  grid-template-columns: 1fr 1.35fr;
-  gap: 2px 24px;
-}
-
-.detail-row {
-  display: grid;
-  grid-template-columns: 75px minmax(0, 1fr);
-  gap: 10px;
-  padding: 5px 0;
-  border-top: none;
-  border-bottom: 1px solid var(--border-light);
-  font-size: 12.5px;
-  line-height: 1.45;
-  align-items: baseline;
-}
-
-.detail-label {
-  color: var(--text-muted);
-  font-weight: 450;
-  font-size: 12px;
-}
-
-.detail-row strong {
-  font-weight: 600;
-  color: var(--text-main);
-  text-align: right;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.detail-row span:not(.detail-label) {
-  text-align: right;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 #export-stage, #export-download-progress {
@@ -570,12 +511,6 @@ button:disabled {
   color: #92400e;
   background: var(--warning-bg);
   border-color: var(--warning-border);
-}
-
-.back-link[aria-disabled="true"] {
-  opacity: 0.45;
-  cursor: not-allowed;
-  text-decoration: none;
 }
 
 .privacy-note p { margin: 0; }
@@ -842,7 +777,6 @@ button:disabled {
 
 @media (max-width: 720px) {
   .header-inner, .card-header-flex { flex-wrap: wrap; gap: 12px; }
-  .overview-grid { grid-template-columns: 1fr; }
   .details-actions { flex-wrap: wrap; }
   .target-badge { overflow-wrap: anywhere; }
   .progress-section { grid-template-columns: 1fr; gap: 8px; }

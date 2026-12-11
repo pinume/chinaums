@@ -59,6 +59,5 @@ setImmediate(() => {
   assert.equal(startupElements.get('#export-result').hidden, false);
   assert.match(startupElements.get('#export-result-message').textContent, /导出参数无效/);
   assert.equal(startupElements.get('#export-close').disabled, false);
-  assert.equal(startupElements.get('#export-back').tabIndex, 0);
   console.log('PASS: visible success, partial failure, no data, user stop, startup failure, Chinese status and one-time scroll');
 });

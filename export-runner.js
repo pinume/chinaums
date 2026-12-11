@@ -1,6 +1,9 @@
 const SITE_CONFIG = globalThis.CHINAUMS_SITE_CONFIG;
 const RUN_KEY = "activeExportRun";
-const ARCHIVE_KEY = "archivedExportRuns";
+const ACTIVE_STATUSES = SITE_CONFIG?.activeStatuses || [
+  "GATING", "RUNNING", "WAITING_FOR_SLOT", "WAITING_GENERATION",
+  "PAUSED", "ALL_MONTHS_SUBMITTED", "DOWNLOADING"
+];
 const params = new URLSearchParams(location.search);
 const tabId = Number(params.get("tabId"));
 const reportType = params.get("reportType") || "account-detail";
@@ -16,7 +19,7 @@ const elements = {
   resume: document.querySelector("#export-resume"),
   stop: document.querySelector("#export-stop"),
   close: document.querySelector("#export-close"),
-  back: document.querySelector("#export-back"),
+  downloadSubmitted: document.querySelector("#export-download-submitted"),
   copyLog: document.querySelector("#export-copy-log"),
   result: document.querySelector("#export-result"),
   resultTitle: document.querySelector("#export-result-title"),
@@ -31,6 +34,7 @@ const elements = {
 let state = null;
 let paused = false;
 let stopRequested = false;
+let downloadingSubmitted = false;
 let lastResultStatus = null;
 let pausedAt = null;
 let pausedDuration = 0;
@@ -44,7 +48,7 @@ const finishPause = () => {
 };
 
 const statusLabels = {
-  GATING: "检查登录会话", RUNNING: "运行中", PAUSED: "已暂停",
+  GATING: "检查门户页面", RUNNING: "运行中", PAUSED: "已暂停",
   WAITING_FOR_SLOT: "等待申请额度", WAITING_GENERATION: "等待文件生成",
   ALL_MONTHS_SUBMITTED: "所有月份申请完成", DOWNLOADING: "下载中",
   DOWNLOAD_REQUESTS_SENT: "所有文件下载完成", COMPLETED: "已完成",
@@ -77,12 +81,25 @@ const renderResult = (status, error = "", submitted = 0, downloaded = 0) => {
 
 const sleep = (milliseconds) => new Promise((resolve) => window.setTimeout(resolve, milliseconds));
 const normalize = (value) => String(value ?? "").replace(/[\s\u200B-\u200D\uFEFF]/g, "").toUpperCase();
-const scannerConfig = {
-  host: SITE_CONFIG.host,
-  portalRoot: SITE_CONFIG.portalRoot,
-  frontendRoot: SITE_CONFIG.frontendRoot,
-  mainNavigation: SITE_CONFIG.mainNavigation.map(({ path, label }) => ({ path, label }))
-};
+
+const collectSubmittedMonths = (requireBound = false) => (state?.monthOrder || [])
+  .filter((key) => {
+    const item = state.months?.[key];
+    return item?.status === "SUBMITTED" && (!requireBound || (item.remoteTaskId && item.remoteFileName));
+  })
+  .map((key) => ({
+    month: key,
+    remoteFileName: state.months[key].remoteFileName || null,
+    remoteTaskId: state.months[key].remoteTaskId || null,
+    submittedAt: state.months[key].submittedAt || state.months[key].attemptedAt,
+    downloadedFileName: state.months[key].downloadStatus === "COMPLETED"
+      ? state.months[key].downloadedFileName : null
+  }));
+
+const hasPendingSubmittedDownloads = () => Boolean(
+  state && !downloadingSubmitted && ["BLOCKED", "STOPPED"].includes(state.status) &&
+  collectSubmittedMonths(true).some((month) => !month.downloadedFileName)
+);
 
 const updateButtons = () => {
   const activeStatuses = ["GATING", "RUNNING", "WAITING_GENERATION", "WAITING_FOR_SLOT", "ALL_MONTHS_SUBMITTED", "DOWNLOADING"];
@@ -90,8 +107,11 @@ const updateButtons = () => {
   elements.resume.disabled = !paused || stopRequested;
   elements.stop.disabled = !state || ["COMPLETED", "BLOCKED", "STOPPED"].includes(state.status) || stopRequested;
   elements.close.disabled = !state || !["COMPLETED", "BLOCKED", "STOPPED"].includes(state.status);
-  elements.back.setAttribute("aria-disabled", String(elements.close.disabled));
-  elements.back.tabIndex = elements.close.disabled ? -1 : 0;
+  if (elements.downloadSubmitted) {
+    const canDownload = hasPendingSubmittedDownloads();
+    elements.downloadSubmitted.hidden = !canDownload;
+    elements.downloadSubmitted.disabled = !canDownload;
+  }
 };
 
 const appendLog = (message) => {
@@ -223,13 +243,13 @@ const transition = async (event) => {
     state.months[month] = { ...state.months[month], ...event };
   }
   const messages = {
-    QUERYING: `${month}：正在查询并读取全部分页。`,
+    QUERYING: `${month}：正在查询数据并核对商户。`,
     QUERY_READY: typeof event.count === "number"
       ? `${month}：查询完成，共 ${event.count} 笔交易，商户核对通过。`
-      : `${month}：已完成查询分页与商户核对。`,
+      : `${month}：已完成查询与商户核对。`,
     SUBMITTING: `${month}：查询完成，正在申请 XLSX。`,
     WAITING_FOR_SLOT: event.pending === undefined
-      ? `${month}：服务器限流（第 ${event.attempt} 次），最多等待 ${Math.ceil(event.retryInMs / 1000)} 秒${reportType === "account-detail" ? "；通过暂存接口检查本轮任务进度后重试" : "，稍后重试当前月"}。`
+      ? `${month}：服务器限流（第 ${event.attempt} 次），最多等待 ${Math.ceil(event.retryInMs / 1000)} 秒；通过暂存接口检查本轮任务进度后重试。`
       : `${month}：等待申请名额，暂存接口显示本轮 ${event.pending} 个文件处理中、${event.generated} 个已生成。`,
     NO_DATA: `${month}：明确返回无数据，跳过空文件。`,
     SUBMITTED: `${month}：申请已被服务器接受。`,
@@ -256,8 +276,8 @@ const transition = async (event) => {
   if (status === "WAITING_GENERATION") {
     const seconds = Math.floor((event.waitedMs || 0) / 1000);
     state.stage = event.listStatus === "api"
-      ? `等待服务器生成：已等待 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒，剩余 ${event.remaining ?? event.expected ?? 0} 个任务未确认成功；约每 10 秒查询一次接口，可暂停或停止。`
-      : `等待服务器生成：已等待 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒，剩余 ${event.remaining ?? event.expected ?? 0} 个文件未下载；约每 10 秒检查一次，可暂停或停止。`;
+      ? `等待服务器生成：已等待 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒，剩余 ${event.remaining ?? event.expected ?? 0} 个任务未下载；约每 3–10 秒查询一次接口，可暂停或停止。`
+      : `等待服务器生成：已等待 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒，剩余 ${event.remaining ?? event.expected ?? 0} 个文件未下载；约每 3–10 秒检查一次，可暂停或停止。`;
   }
   renderState();
   await saveState();
@@ -281,38 +301,23 @@ const checkpoint = async () => {
   }
 };
 
-const verifyCurrentSession = async () => {
+// 登录状态由接口响应判定；这里只确认接口能在门户页面的同源环境中运行。
+const verifyPortalTab = async () => {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab?.url) throw new Error("当前银联商务标签页不可用。");
   let url;
   try { url = new URL(tab.url); } catch { throw new Error("当前标签页地址无法识别。"); }
-  if (url.origin !== `https://${SITE_CONFIG.host}` || !url.pathname.startsWith(`${SITE_CONFIG.portalRoot}/`)) {
+  const path = url.pathname;
+  const isLoginPath = path === SITE_CONFIG.portalRoot || path === `${SITE_CONFIG.portalRoot}/` || /login|signin|auth/i.test(path);
+  const isAllowedPath = path.startsWith(`${SITE_CONFIG.portalRoot}/`) ||
+    path === SITE_CONFIG.frontendRoot || path.startsWith(`${SITE_CONFIG.frontendRoot}/`);
+  if (url.origin !== `https://${SITE_CONFIG.host}` || isLoginPath || !isAllowedPath) {
     throw new Error("请在已登录的银联商务门户标签页启动导出。");
-  }
-  await chrome.scripting.executeScript({
-    target: { tabId },
-    files: ["content.js"]
-  });
-  const results = await chrome.scripting.executeScript({
-    target: { tabId },
-    func: (config) => globalThis.__chinaumsAssistantScan?.(config) || null,
-    args: [scannerConfig]
-  });
-  const snapshot = results[0]?.result;
-  const authentication = snapshot && globalThis.CHINAUMS_AUTH.classify(
-    snapshot.url,
-    [snapshot],
-    snapshot.mainNavigation || [],
-    snapshot.businessEntries || []
-  );
-  if (!snapshot || snapshot.isTopFrame !== true || authentication?.status !== "logged_in" || authentication.confidence !== "high") {
-    throw new Error("当前门户登录状态未达到高置信度；不会查询或申请导出。");
   }
   return {
     allowed: false,
     merchantNo: null,
-    source: "awaiting-query-result",
-    authentication
+    source: "awaiting-query-result"
   };
 };
 
@@ -320,15 +325,47 @@ const invoke = globalThis.CHINAUMS_BROWSER_RUNNER.create({
   chrome: globalThis.chrome, host: SITE_CONFIG.host, tabId, checkpoint, sleep, now: activeNow
 });
 
+const recordMerchant = async (gate, merchantNo, source) => {
+  const changed = state.merchantNo !== merchantNo;
+  Object.assign(gate, { allowed: true, merchantNo, source });
+  state.merchantNo = merchantNo;
+  state.businessGate = { allowed: true, merchantNo, source };
+  elements.target.textContent = state.monthOrder.length === 1
+    ? `当前商户号：${merchantNo}　导出范围：${state.monthOrder[0]}`
+    : `当前商户号：${merchantNo}　导出月份：${state.monthOrder[0]} 至 ${state.monthOrder.at(-1)}`;
+  if (changed) appendLog(`已从${source === "download-task" ? "本轮暂存任务" : "查询结果"}识别当前商户号：${merchantNo}。`);
+  renderState();
+  await saveState();
+};
+
+const runDownloadPhase = async (gate, submittedMonths) => {
+  if (!submittedMonths.length) return;
+  if (!gate.allowed && reportType !== "trade-audit") throw new Error("尚无查询结果确认当前商户号，不能进入下载阶段。");
+  const merchantNo = normalize(state.merchantNo || gate.merchantNo);
+  if (reportType !== "trade-audit" && (!merchantNo || merchantNo !== normalize(gate.merchantNo))) {
+    throw new Error("下载前商户号复核未通过，不能打开或下载暂存文件。");
+  }
+  await globalThis.CHINAUMS_DOWNLOAD_RUNNER.run({
+    invoke: (operation, args) => invoke(reportType, operation, args),
+    reportType,
+    merchantNo,
+    onMerchantIdentified: (identified) => recordMerchant(gate, identified, "download-task"),
+    startedAt: state.startedAt,
+    submittedMonths,
+    gate,
+    checkpoint,
+    now: activeNow,
+    sleep,
+    transition
+  });
+};
+
 const run = async () => {
   if (!["account-detail", "trade-audit"].includes(reportType) || !Number.isInteger(tabId) || tabId <= 0 || !SITE_CONFIG) throw new Error("导出参数无效。");
-  if (reportType === "trade-audit" && new Date().getFullYear() !== 2026) {
-    throw new Error("已上传明细采集当前仅适配 2026 页面。");
-  }
   const isTradeAudit = reportType === "trade-audit";
   const stored = await chrome.storage.local.get(RUN_KEY);
   const prior = stored[RUN_KEY];
-  const priorIsActive = prior && ["GATING", "RUNNING", "WAITING_FOR_SLOT", "WAITING_GENERATION", "PAUSED", "SUBMITTING", "ALL_MONTHS_SUBMITTED", "ALL_READY", "DOWNLOADING"].includes(prior.status);
+  const priorIsActive = prior && ACTIVE_STATUSES.includes(prior.status);
   const currentRunnerTab = await chrome.tabs.getCurrent().catch(() => null);
   const priorRunnerTab = Number.isInteger(prior?.runnerTabId)
     ? await chrome.tabs.get(prior.runnerTabId).catch(() => null)
@@ -341,19 +378,6 @@ const run = async () => {
     await chrome.tabs.remove(priorRunnerTab.id);
   }
   const now = new Date().toISOString();
-  const archivePriorRun = async () => {
-    if (!prior?.runId) return;
-    const archiveStorage = await chrome.storage.local.get(ARCHIVE_KEY);
-    const archivedRuns = Array.isArray(archiveStorage[ARCHIVE_KEY]) ? archiveStorage[ARCHIVE_KEY] : [];
-    if (archivedRuns.some((item) => item.runId && item.runId === prior.runId)) return;
-    archivedRuns.push({
-      ...prior,
-      archivedAt: now,
-      archiveReason: "启动新的年初至今导出；旧运行保留在归档中。"
-    });
-    await chrome.storage.local.set({ [ARCHIVE_KEY]: archivedRuns.slice(-20) });
-  };
-  await archivePriorRun();
   state = {
     schemaVersion: 1,
     runId: `${reportType}-ytd-${now.replace(/[:.]/g, "-")}`,
@@ -362,7 +386,7 @@ const run = async () => {
     merchantNo: null,
     reportType,
     startedAt: now,
-    stage: "检查当前登录会话",
+    stage: "检查门户页面",
     status: "GATING",
     businessGate: { allowed: false, merchantNo: null },
     monthOrder: [],
@@ -373,33 +397,19 @@ const run = async () => {
   elements.close.disabled = true;
   await saveState();
 
-  appendLog("下载流程版本：2026-10-05-business-api。正在确认当前银联商务门户仍为高置信度登录；不会打开商户准备页或切换商户。");
-  const gate = await verifyCurrentSession();
-  const recordMerchant = async (merchantNo, source) => {
-    const changed = state.merchantNo !== merchantNo;
-    Object.assign(gate, { allowed: true, merchantNo, source });
-    state.merchantNo = merchantNo;
-    state.businessGate = { allowed: true, merchantNo, source };
-    elements.target.textContent = state.monthOrder.length === 1
-      ? `当前商户号：${merchantNo}　导出范围：${state.monthOrder[0]}`
-      : `当前商户号：${merchantNo}　导出月份：${state.monthOrder[0]} 至 ${state.monthOrder.at(-1)}`;
-    if (changed) appendLog(`已从${source === "download-task" ? "本轮暂存任务" : "查询结果"}识别当前商户号：${merchantNo}。`);
-    renderState();
-    await saveState();
-  };
+  appendLog("正在确认门户标签页，登录状态以接口返回为准；沿用当前登录商户。");
+  const gate = await verifyPortalTab();
   state.businessGate = { allowed: false, merchantNo: null, source: "awaiting-query-result" };
   elements.gate.textContent = "待查询后核对";
   elements.gate.className = "";
   appendLog(`本轮报表：${reportType === "trade-audit" ? "已上传明细" : "交易明细"}。`);
   if (isTradeAudit) {
-    appendLog("当前会话已登录。优先尝试全年导出；若服务端限制跨度则自动切换按月导出兜底。");
+    appendLog("优先尝试全年导出；若服务端限制跨度则自动切换按月导出兜底。");
   } else {
-    appendLog("当前会话已登录。将沿用当前商户，从今年 1 月开始逐月查询；首个有数据的月份会识别商户号。");
+    appendLog("将沿用当前商户，从今年 1 月开始逐月查询；首个有数据的月份会识别商户号。");
   }
-  if (prior?.runId) appendLog(`上次运行（${prior.runId}）已留档；本轮从年初重新开始，不会漏掉月份。`);
   await saveState();
 
-  let activeRanges;
   await globalThis.CHINAUMS_MONTHLY_RUNNER.run({
     reportType,
     invoke: (operation, args) => invoke(reportType, operation, args),
@@ -408,10 +418,9 @@ const run = async () => {
     now: activeNow,
     sleep,
     transition,
-    onMerchantVerified: (merchantNo, source = "query-result") => recordMerchant(merchantNo, source),
+    onMerchantVerified: (merchantNo, source = "query-result") => recordMerchant(gate, merchantNo, source),
     onRangesChanged: async (ranges, reason) => {
       if (reason) appendLog(`全年导出未成功（${reason}），触发兜底，切换为按月导出。`);
-      activeRanges = ranges;
       state.monthOrder = ranges.map((month) => month.key);
       state.months = Object.fromEntries(ranges.map((month) => [month.key, { status: "PENDING", start: month.start, end: month.end }]));
       elements.target.textContent = state.monthOrder.length === 1
@@ -422,38 +431,12 @@ const run = async () => {
     }
   });
 
-  const submittedMonths = activeRanges
-    .filter((month) => state.months[month.key]?.status === "SUBMITTED")
-    .map((month) => ({
-      month: month.key,
-      remoteFileName: state.months[month.key].remoteFileName || null,
-      remoteTaskId: state.months[month.key].remoteTaskId || null,
-      submittedAt: state.months[month.key].submittedAt || state.months[month.key].attemptedAt,
-      downloadedFileName: state.months[month.key].downloadStatus === "COMPLETED"
-        ? state.months[month.key].downloadedFileName : null
-    }));
+  const submittedMonths = collectSubmittedMonths(false);
   state.status = "ALL_MONTHS_SUBMITTED";
   state.stage = "本轮申请完成，准备等待文件生成并下载";
   await saveState();
 
-  if (submittedMonths.length) {
-    if (!gate.allowed && reportType !== "trade-audit") throw new Error("尚无查询结果确认当前商户号，不能进入下载阶段。");
-    const merchantNo = normalize(state.merchantNo || gate.merchantNo);
-    if (reportType !== "trade-audit" && (!merchantNo || merchantNo !== normalize(gate.merchantNo))) throw new Error("下载前商户号复核未通过，不能打开或下载暂存文件。");
-    await globalThis.CHINAUMS_DOWNLOAD_RUNNER.run({
-      invoke: (operation, args) => invoke(reportType, operation, args),
-      reportType,
-      merchantNo,
-      onMerchantIdentified: (merchantNo) => recordMerchant(merchantNo, "download-task"),
-      startedAt: state.startedAt,
-      submittedMonths,
-      gate,
-      checkpoint,
-      now: activeNow,
-      sleep,
-      transition
-    });
-  }
+  await runDownloadPhase(gate, submittedMonths);
   state.status = "COMPLETED";
   state.stage = submittedMonths.length ? "本轮文件已完成下载" : "本轮没有需要下载的文件";
   appendLog(submittedMonths.length
@@ -493,10 +476,53 @@ elements.stop.addEventListener("click", () => {
 });
 
 elements.close.addEventListener("click", () => window.close());
-elements.back.addEventListener("click", (event) => {
-  if (elements.close.disabled) event.preventDefault();
-});
-
+if (elements.downloadSubmitted) {
+  elements.downloadSubmitted.addEventListener("click", async () => {
+    if (!hasPendingSubmittedDownloads()) return;
+    const submittedMonths = collectSubmittedMonths(true);
+    const priorError = state.error || "";
+    downloadingSubmitted = true;
+    stopRequested = false;
+    paused = false;
+    finishPause();
+    state.status = "DOWNLOADING";
+    state.stage = "准备下载本轮已提交文件";
+    appendLog(`继续下载本轮已提交的 ${submittedMonths.filter((m) => !m.downloadedFileName).length} 个未完成文件，不会重新申请导出。`);
+    renderState();
+    await saveState();
+    try {
+      await verifyPortalTab();
+      const gate = {
+        allowed: Boolean(state.businessGate?.allowed || state.merchantNo),
+        merchantNo: state.merchantNo || state.businessGate?.merchantNo || null,
+        source: state.businessGate?.source || "resumed-download"
+      };
+      await runDownloadPhase(gate, submittedMonths);
+      const allMonthsDone = state.monthOrder.every((key) => ["SUBMITTED", "NO_DATA"].includes(state.months[key]?.status));
+      if (allMonthsDone) {
+        state.status = "COMPLETED";
+        state.stage = "本轮文件已完成下载";
+        state.error = "";
+        appendLog("本轮已提交文件已全部下载完成，导出流程结束。");
+      } else {
+        state.status = "BLOCKED";
+        state.stage = "已提交文件下载完成（部分月份未提交）";
+        state.error = priorError || "部分月份未提交导出，已提交文件均已下载完成。";
+        appendLog("本轮已提交文件均已完成下载；未提交月份仍需核对。");
+      }
+    } catch (error) {
+      const stopped = error?.message === "STOPPED_BY_USER";
+      state.status = stopped ? "STOPPED" : "BLOCKED";
+      state.stage = stopped ? "用户停止" : "安全停止";
+      state.error = stopped ? "用户停止了续下流程。已提交给服务器的任务不会撤销。" : error?.message || "续下失败。";
+      appendLog(stopped ? "续下流程已停止；服务器已接受的申请保留在远端。" : `续下安全停止：${state.error}`);
+    } finally {
+      downloadingSubmitted = false;
+      renderState();
+      await saveState();
+    }
+  });
+}
 if (elements.copyLog) {
   elements.copyLog.addEventListener("click", async () => {
     try {
@@ -531,7 +557,5 @@ run().catch(async (error) => {
     elements.stage.textContent = "参数/登录检查";
     renderResult("BLOCKED", error?.message || "导出启动失败。");
     elements.close.disabled = false;
-    elements.back.setAttribute("aria-disabled", "false");
-    elements.back.tabIndex = 0;
   }
 });

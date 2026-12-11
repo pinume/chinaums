@@ -91,14 +91,21 @@ async function checkAdapter() {
   const appended = [];
   const body = new Element();
   body.append = (node) => appended.push(node);
-  let token = "TEST_TOKEN";
   const context = vm.createContext({
     Element,
     Date,
     AbortController,
     encodeURIComponent,
     location: { protocol: "https:", hostname: "service.chinaums.com", pathname: "/uisportalfront/", hash: "#/auditOfTrade2026" },
-    localStorage: { getItem: () => token },
+    fetch: async (url) => {
+      if (url === "/uisportal/api/userPortalVerify/init") {
+        return { ok: true, status: 200, json: async () => ({ success: true, code: "000000", data: "TEST_TOKEN" }) };
+      }
+      if (url.endsWith("/qryExportDtls")) {
+        return { ok: true, status: 200, json: async () => ({ success: true, code: "000000", data: { list: [], pages: 1, total: 0 } }) };
+      }
+      throw new Error(url);
+    },
     getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
     document: {
       body,
@@ -109,11 +116,7 @@ async function checkAdapter() {
         return new Element();
       }
     },
-    setTimeout: (fn, ms) => {
-      assert.equal(ms, 60000);
-      fn();
-      return 1;
-    },
+    setTimeout: () => 1,
     clearTimeout: () => {}
   });
   vm.runInContext(fs.readFileSync(`${__dirname}/../trade-audit.js`, "utf8"), context);
@@ -126,6 +129,10 @@ async function checkAdapter() {
   };
 
   let response = await adapter("downloadTaskDirect", args);
+  assert.equal(response.status, "blocked", "uninitialized in-memory token must block download");
+  await adapter("snapshotExportTasks", { latestOnly: true });
+
+  response = await adapter("downloadTaskDirect", args);
   assert.equal(response.status, "download_requested");
   assert.equal(response.url, "https://service.chinaums.com/uisportal/api/uis-tradein-server/portal/yjhx/v3/downloadExportFile/20261005133941681550426941423616?userPortalToken=TEST_TOKEN");
   assert.equal(appended.length, 0, "adapter must not create an iframe");
@@ -133,9 +140,6 @@ async function checkAdapter() {
   response = await adapter("downloadTaskDirect", { ...args, taskId: "bad-id" });
   assert.equal(response.status, "blocked");
   response = await adapter("downloadTaskDirect", { ...args, fileName: "MER_OTHER_20261005133941_yjhx.xlsx" });
-  assert.equal(response.status, "blocked");
-  token = "";
-  response = await adapter("downloadTaskDirect", args);
   assert.equal(response.status, "blocked");
   assert.equal(appended.length, 0, "failed guards must not start another download request");
 }

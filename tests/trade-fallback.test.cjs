@@ -28,7 +28,6 @@ const setupContext = ({ onQuery, onSubmit, onSnapshot = rows => rows }) => {
   vm.runInContext(fs.readFileSync(`${__dirname}/../monthly-runner.js`, "utf8"), context);
 
   const merchantNo = "89813014812B1L3";
-  context.CHINAUMS_AUTH = { classify: () => ({ status: "logged_in", confidence: "high" }) };
 
   const tab = { id: 1, url: "https://service.chinaums.com/uisportal/index_r", status: "complete" };
   const remoteTasks = [];
@@ -55,10 +54,6 @@ const setupContext = ({ onQuery, onSubmit, onSnapshot = rows => rows }) => {
     scripting: {
       executeScript: async ({ args, files }) => {
         if (files) return [];
-        if (args[0]?.reportType) return [{ frameId: 0, result: { isReportFrame: true } }];
-        if (typeof args[0] === "object") return [{ result: { isTopFrame: true, url: tab.url } }];
-        if (args.length === 1) return [{ result: true }];
-
         const operation = args[1];
         const opArgs = args[2] || {};
 
@@ -157,27 +152,6 @@ async function testQueryFailureFallback() {
   console.log("PASS: trade-audit query failure triggers fallback to monthly export");
 }
 
-async function testSubmitFailureFallback() {
-  let submitAttempts = 0;
-  const { completed } = setupContext({
-    onQuery: () => ({ status: "ready", count: 100, merchantId: "internal-id", merchantNo: "89813014812B1L3" }),
-    onSubmit: () => {
-      submitAttempts++;
-      if (submitAttempts === 1) {
-        // 全年提交申请被后端限制
-        return { status: "failed", message: "导出跨度超限，服务端拒绝" };
-      }
-      return { status: "accepted" };
-    }
-  });
-
-  const state = await completed;
-  assert.equal(state.status, "COMPLETED");
-  assert(submitAttempts > 1, "全年提交失败后切换为按月提交");
-  assert(state.logs.some(l => l.includes("触发兜底，切换为按月导出")));
-  console.log("PASS: trade-audit submit failure triggers fallback to monthly export");
-}
-
 async function testUnknownSubmissionStops() {
   let queries = 0, submits = 0;
   const { completed } = setupContext({
@@ -213,7 +187,6 @@ async function testAcceptedBindingFailureStops() {
   await testAcceptedBindingFailureStops();
   await testHappyPathFullYear();
   await testQueryFailureFallback();
-  await testSubmitFailureFallback();
   console.log("PASS: trade fallback test suite passed completely");
 })().catch((err) => {
   console.error(err);

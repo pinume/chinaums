@@ -50,5 +50,10 @@ vm.runInContext(fs.readFileSync(__dirname + '/../trade-audit.js','utf8'), contex
   assert.equal(result.rows[0].exportStatusDesc, '成功');
   assert.equal(result.rows[0].createdAt, '2026-10-05 11:14:20');
   assert.equal(result.rows[2].errorMsg, '生成失败');
-  console.log('PASS: trade snapshot maps real export status fields and stops pagination after all requested task IDs are found');
+  calls = 0;
+  const latest = await context.__chinaumsTradeAuditAdapter('snapshotExportTasks', { latestOnly: true });
+  assert.equal(latest.status, 'found');
+  assert.equal(calls, 1, 'latestOnly must stop after the first page');
+  assert.equal(latest.rows.length, 3);
+  console.log('PASS: trade snapshot maps real export status fields and stops pagination after all requested task IDs or latestOnly');
 })().catch(error => { console.error(error); process.exitCode = 1; });

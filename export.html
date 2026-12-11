@@ -16,7 +16,6 @@
           <h1>报表导出控制台</h1>
           <span id="export-target" class="target-badge"></span>
         </div>
-        <a id="export-back" class="back-link" href="popup.html" aria-disabled="true" tabindex="-1">← 返回插件</a>
       </div>
     </header>
 
@@ -34,6 +33,7 @@
             <span class="month-chip">当前月: <strong id="export-month">—</strong></span>
           </div>
           <div class="details-actions">
+            <button id="export-download-submitted" class="primary-button" type="button" hidden>下载已提交文件</button>
             <button id="export-pause" class="secondary-button" type="button" disabled>暂停</button>
             <button id="export-resume" class="secondary-button" type="button" disabled>继续</button>
             <button id="export-stop" class="danger-button" type="button" disabled>停止</button>
@@ -43,7 +43,7 @@
 
         <div class="stage-callout">
           <span class="stage-label">当前步骤：</span>
-          <span id="export-stage" class="stage-text">检查当前登录会话</span>
+          <span id="export-stage" class="stage-text">检查门户页面</span>
         </div>
 
         <div class="progress-section">
@@ -84,12 +84,11 @@
         <p>运行期间请保留门户和此页面，完成后查看 Chrome 下载记录。</p>
         <details>
           <summary>查看导出规则</summary>
-          <p>沿用当前登录会话，不选择或切换商户。按年初至今逐月查询；交易明细固定普通交易，不读取网页筛选条件。全部文件生成后逐份下载，每份由 Chrome 确认完成后再下载下一份。</p>
+          <p>沿用当前登录会话，不选择或切换商户。交易明细按年初至今逐月导出，固定普通交易；已上传明细优先全年导出，查询失败时按月兜底。文件生成就绪后逐份下载，每份由 Chrome 确认完成后再下载下一份。</p>
         </details>
       </div>
     </main>
     <script src="site-config.js"></script>
-    <script src="auth.js"></script>
     <script src="monthly-runner.js"></script>
     <script src="download-runner.js"></script>
     <script src="browser-runner.js"></script>

@@ -9,8 +9,8 @@ const calls = [];
 const merchantId = "merchant-id";
 const makeRows = (count, current) => Array.from({ length: count }, (_, index) => ({
   id: `row-${current}-${index}`,
-  mchntId: mode === "mixed" && index === 1 ? "other-merchant" : merchantId,
-  transDate: mode === "bad-date" && current === 0 && index === 0 ? "20260831" : "20260915"
+  mchntId: mode === "missing-merchant" ? "" : merchantId,
+  transDate: mode === "bad-date" ? "20260831" : "20260915"
 }));
 const respond = async (payload, endpoint, options) => {
   calls.push({ payload: JSON.parse(JSON.stringify(payload)), endpoint, options });
@@ -18,14 +18,13 @@ const respond = async (payload, endpoint, options) => {
   if (mode === "api-error") return { success: false, code: "999999", message: "系统异常", data: null };
   if (mode === "no-data") {
     return { success: true, code: "000000", message: "成功",
-      data: { size: 500, current: 0, total: 0, pages: 0, list: [] } };
+      data: { size: 1, current: 0, total: 0, pages: 0, list: [] } };
   }
   const current = payload.current;
   assert.equal(current, 0, "query must only request the first page");
-  const list = makeRows(mode === "short-page" ? 499 : 500, 0);
-  if (mode === "duplicate") list[1].id = list[0].id;
+  const list = makeRows(mode === "short-page" ? 0 : 1, 0);
   return { success: true, code: "000000", message: "成功",
-    data: { size: 500, current, total: 508, pages: 2, list } };
+    data: { size: 1, current, total: 508, pages: 508, list } };
 };
 
 const context = vm.createContext({
@@ -42,7 +41,6 @@ const context = vm.createContext({
   },
   Date,
   AbortController,
-  localStorage: { getItem: (key) => { assert.equal(key, "userPortalVerifyToken"); return token; }, setItem: (key, value) => { assert.equal(key, "userPortalVerifyToken"); token = value; } },
   location: { protocol: "https:", hostname: "service.chinaums.com", pathname: "/uisportalfront/", hash: "#/auditOfTrade2026" },
   setTimeout,
   clearTimeout
@@ -58,7 +56,7 @@ vm.runInContext(fs.readFileSync(`${__dirname}/../trade-audit.js`, "utf8"), conte
   assert.deepEqual(JSON.parse(JSON.stringify(state)), { status: "ready", count: 508, merchantId });
   assert.equal(calls.length, 1, "query must not read subsequent pages");
   assert.deepEqual(calls.map((call) => call.payload), [
-    { merOrderId: "", transRef: "", status: [], beginTransDate: "20260901", endTransDate: "20260930", current: 0, size: 500 }
+    { merOrderId: "", transRef: "", status: [], beginTransDate: "20260901", endTransDate: "20260930", current: 0, size: 1 }
   ]);
   const gate = { allowed: true, merchantId, authentication: { status: "logged_in", confidence: "high" } };
   const assertBlocked = async () => assert.equal((await adapter("submitExport", { gate, targetMerchantId: merchantId })).status, "blocked");
@@ -76,7 +74,7 @@ vm.runInContext(fs.readFileSync(`${__dirname}/../trade-audit.js`, "utf8"), conte
   mode = "no-data";
   assert.deepEqual(JSON.parse(JSON.stringify(await query({ start: "2026-10-01", end: "2026-10-05" }))), { status: "no_data", count: 0 });
   await assertBlocked();
-  for (const failedMode of ["mixed", "bad-date", "api-error", "short-page", "duplicate"]) {
+  for (const failedMode of ["missing-merchant", "bad-date", "api-error", "short-page"]) {
     mode = "paged";
     assert.equal((await query()).status, "ready");
     mode = failedMode;
@@ -84,12 +82,5 @@ vm.runInContext(fs.readFileSync(`${__dirname}/../trade-audit.js`, "utf8"), conte
     assert.equal(state.status, "failed");
     await assertBlocked();
   }
-  mode = "paged";
-  assert.equal((await query()).status, "ready");
-  token = "";
-  const beforeMissingToken = calls.length;
-  assert.equal((await query()).status, "failed");
-  assert.equal(calls.length, beforeMissingToken);
-  await assertBlocked();
   console.log("PASS: trade query returns verified results in one call and blocks stale export after invalid input, identity mismatch or API failure");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

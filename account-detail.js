@@ -1,10 +1,12 @@
 (() => {
   let queryTracker = null;
   const clean = (value, limit = 240) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, limit);
-  const normalize = (value) => clean(value, 500).replace(/\s/g, "");
+  const normalize = (value) => clean(value, 500).replace(/\s/g, "").toUpperCase();
   const onReportPage = () => location.hostname === "service.chinaums.com" && location.protocol === "https:";
   const downloadGateAllowed = (args) => args.gate?.allowed === true &&
     normalize(args.gate.merchantNo) === normalize(args.targetMerchantNo) && Boolean(args.targetMerchantNo);
+  const QUERY_PAGE_SIZE = 1;
+  const EXPORT_PAGE_SIZE = "100";
   const QUERY_FIELDS = [
     "settDateBegin", "settDateEnd", "pageSize", "dealDateBegin", "dealDateEnd", "transStatus",
     "dealType", "busiTypeIdList", "fdId", "zdCode", "amount1", "amount2", "fkhNo",
@@ -21,116 +23,123 @@
     if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
     return `${match[1]}${match[2]}${match[3]}`;
   };
-  const queryParams = () => {
+  const queryParams = (pageSize = String(QUERY_PAGE_SIZE)) => {
     const params = new URLSearchParams(QUERY_FIELDS.map((name) => [name, ""]));
-    params.set("pageSize", "100");
+    params.set("pageSize", String(pageSize));
     params.set("transStatus", "1");
     params.set("searchObj", "1");
     return params;
   };
-  const buildQueryPayload = (pageNumber) => {
+  const buildQueryPayload = (pageNumber, pageSize = QUERY_PAGE_SIZE) => {
     if (!queryTracker?.beginSettDate || !queryTracker?.endSettDate) {
       return { error: "查询日期尚未安全设置。" };
     }
-    const payload = queryParams();
+    const payload = queryParams(pageSize);
     payload.set("settDateBegin", queryTracker.beginSettDate);
     payload.set("settDateEnd", queryTracker.endSettDate);
     payload.set("pageNumber", String(pageNumber));
-    const pageSize = Number(payload.get("pageSize"));
-    if (!Number.isInteger(pageSize) || pageSize <= 0) return { error: "查询参数中的 pageSize 无效。" };
-    return { payload, pageSize };
+    const parsedSize = Number(payload.get("pageSize"));
+    if (!Number.isInteger(parsedSize) || parsedSize <= 0) return { error: "查询参数中的 pageSize 无效。" };
+    return { payload, pageSize: parsedSize };
   };
-  const querySignature = (payload) => {
-    const copy = new URLSearchParams(payload);
-    copy.delete("pageNumber");
-    return copy.toString();
+  const readActiveMerchant = async (deadline) => {
+    if (Date.now() >= deadline) throw new Error("当前商户查询已超过截止时间。");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.max(0, deadline - Date.now()));
+    let data;
+    try {
+      const response = await fetch("/uisportal/merInfoUser/relMerList", {
+        method: "GET",
+        credentials: "same-origin",
+        headers: { "X-Requested-With": "XMLHttpRequest" },
+        signal: controller.signal
+      });
+      if (!response?.ok || response.redirected) {
+        throw new Error(`当前商户接口 HTTP ${response?.status ?? "unknown"} 或登录会话失效。`);
+      }
+      data = await response.json();
+      if (controller.signal.aborted || Date.now() >= deadline) {
+        throw new Error("当前商户查询已超过截止时间。");
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+    if (String(data?.respCode ?? "") !== "000000" || !Array.isArray(data?.page)) {
+      throw new Error(clean(data?.respDesc, 200) || "当前商户接口结构异常。");
+    }
+    const online = data.page.filter((item) => String(item?.useState ?? "") === "1");
+    if (online.length !== 1) {
+      throw new Error("当前会话没有唯一在线商户；未申请导出。");
+    }
+    const merchantNo = normalize(online[0]?.mchntNo);
+    const merchantId = clean(online[0]?.userOrgCode, 100) || null;
+    const merchantName = clean(online[0]?.mchntName, 200) || null;
+    if (!merchantNo || !merchantName) {
+      throw new Error("当前在线商户身份信息不完整；未申请导出。");
+    }
+    return { merchantNo, merchantId, merchantName };
   };
   const readAccountQuery = async (deadline) => {
-    const first = buildQueryPayload(1);
+    const first = buildQueryPayload(1, QUERY_PAGE_SIZE);
     if (first.error) throw new Error(first.error);
-    const expectedSignature = querySignature(first.payload);
-    const rows = [];
-    let totalPages = null;
-    let totalElements = null;
-    let exportFees = null;
-    for (let pageNumber = 1; ; pageNumber += 1) {
-      if (Date.now() >= deadline) throw new Error("对账明细查询已超过截止时间。");
-      const built = buildQueryPayload(pageNumber);
-      if (built.error) throw new Error(built.error);
-      if (built.pageSize !== first.pageSize || querySignature(built.payload) !== expectedSignature) {
-        throw new Error("对账明细查询条件在分页读取过程中发生变化。");
-      }
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), Math.max(0, deadline - Date.now()));
-      let data;
-      try {
-        const response = await fetch("/uisportal/accountCheckDetailQry/qryAccountCheck", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: {
-            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-            "X-Requested-With": "XMLHttpRequest"
-          },
-          body: built.payload.toString(),
-          signal: controller.signal
-        });
-        if (!response?.ok || response.redirected) throw new Error(`对账明细查询接口 HTTP ${response?.status ?? "unknown"} 或登录会话失效。`);
-        data = await response.json();
-        if (controller.signal.aborted || Date.now() >= deadline) throw new Error("对账明细查询已超过截止时间。");
-      } finally {
-        clearTimeout(timer);
-      }
-      if (String(data?.respCode ?? "") !== "000000" || !Array.isArray(data?.pageObj?.content)) {
-        throw new Error("对账明细查询接口结构异常。");
-      }
-      const page = data.pageObj;
-      exportFees ??= { regularFee: data.regularFee, d1Fee: data.d1Fee };
-      const currentPages = Number(page.totalPages);
-      const currentTotal = Number(page.totalElements);
-      const number = Number(page.number);
-      const size = Number(page.size);
-      if (!Number.isInteger(currentPages) || currentPages < 0 ||
-        !Number.isInteger(currentTotal) || currentTotal < 0 ||
-        number !== pageNumber - 1 || size !== first.pageSize) {
-        throw new Error("对账明细查询分页信息异常。");
-      }
-      totalPages ??= currentPages;
-      totalElements ??= currentTotal;
-      if (currentPages !== totalPages || currentTotal !== totalElements) {
-        throw new Error("对账明细查询总页数或总条数在分页读取过程中发生变化。");
-      }
-      rows.push(...page.content);
-      if (currentTotal === 0) {
-        if (pageNumber !== 1 || page.content.length !== 0) throw new Error("对账明细空查询分页结构异常。");
-        break;
-      }
-      if (currentPages < 1 || pageNumber > currentPages) throw new Error("对账明细查询页数异常。");
-      if (pageNumber >= currentPages) break;
+    const activeMerchant = await readActiveMerchant(deadline);
+    if (Date.now() >= deadline) throw new Error("对账明细查询已超过截止时间。");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.max(0, deadline - Date.now()));
+    let data;
+    try {
+      const response = await fetch("/uisportal/accountCheckDetailQry/qryAccountCheck", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+          "X-Requested-With": "XMLHttpRequest"
+        },
+        body: first.payload.toString(),
+        signal: controller.signal
+      });
+      if (!response?.ok || response.redirected) throw new Error(`对账明细查询接口 HTTP ${response?.status ?? "unknown"} 或登录会话失效。`);
+      data = await response.json();
+      if (controller.signal.aborted || Date.now() >= deadline) throw new Error("对账明细查询已超过截止时间。");
+    } finally {
+      clearTimeout(timer);
     }
-    if (rows.length !== totalElements ||
-      new Set(rows.map((row) => JSON.stringify(row))).size !== rows.length ||
+    if (String(data?.respCode ?? "") !== "000000" || !Array.isArray(data?.pageObj?.content)) {
+      throw new Error(clean(data?.respDesc, 200) || "对账明细查询接口结构异常。");
+    }
+    const page = data.pageObj;
+    const totalPages = Number(page.totalPages);
+    const totalElements = Number(page.totalElements);
+    const number = Number(page.number);
+    const size = Number(page.size);
+    if (!Number.isInteger(totalPages) || totalPages < 0 ||
+      !Number.isInteger(totalElements) || totalElements < 0 ||
+      number !== 0 || size !== first.pageSize || (totalElements > 0 && totalPages < 1)) {
+      throw new Error("对账明细查询分页信息异常。");
+    }
+    const rows = page.content;
+    if (rows.length !== Math.min(totalElements, first.pageSize) ||
       rows.some((row) => !row?.mer_no || !/^\d{8}$/.test(String(row.sett_date || ""))) ||
       rows.some((row) => String(row.sett_date) < queryTracker.beginSettDate ||
         String(row.sett_date) > queryTracker.endSettDate)) {
-      throw new Error("对账明细查询结果分页不完整或身份异常。");
+      throw new Error("对账明细查询首批结果不完整或身份异常。");
     }
-    const merchants = [...new Set(rows.map((row) => normalize(row.mer_no)).filter(Boolean))];
-    if (totalElements > 0 && merchants.length !== 1) {
-      throw new Error("对账明细查询结果没有唯一商户号；未申请导出。");
+    if (totalElements > 0 && rows.some((row) => clean(row?.mchnt_name, 200) !== activeMerchant.merchantName)) {
+      throw new Error("对账明细查询结果包含非当前在线商户数据；未申请导出。");
     }
     return {
       count: totalElements,
-      merchantNo: merchants[0] || null,
-      filterSignature: expectedSignature,
-      ...exportFees
+      merchantNo: activeMerchant.merchantNo,
+      merchantId: activeMerchant.merchantId,
+      regularFee: data.regularFee,
+      d1Fee: data.d1Fee
     };
   };
 
   const buildExportPayload = (verified) => {
-    const built = buildQueryPayload(1);
+    const built = buildQueryPayload(1, EXPORT_PAGE_SIZE);
     if (built.error) return built;
     const payload = built.payload;
-    if (querySignature(payload) !== verified.filterSignature) return { error: "申请前查询条件已变化。" };
     if (payload.get("transStatus") !== "1") return { error: "当前交易状态不支持 XLSX 导出，请选择普通交易。" };
     payload.delete("pageNumber");
     payload.set("fileExt", "xlsx");
@@ -166,7 +175,7 @@
         try {
           const result = await readAccountQuery(args.operationDeadline ?? Date.now() + 60000);
           const expectedMerchant = normalize(args.targetMerchantNo);
-          if (result.count > 0 && expectedMerchant && result.merchantNo !== expectedMerchant) {
+          if (expectedMerchant && result.merchantNo !== expectedMerchant) {
             throw new Error("对账明细查询结果商户身份与本轮已确认身份不一致，未申请导出。");
           }
           Object.assign(queryTracker, result, {
@@ -191,24 +200,23 @@
         }
         const verifyDeadline = Math.min(
           (args.operationDeadline ?? Date.now() + 60000) - 12000,
-          Date.now() + 45000
+          Date.now() + 15000
         );
         if (verifyDeadline <= Date.now()) {
           return { status: "blocked", reason: "提交前商户接口复核没有剩余安全时间。" };
         }
-        let verified;
+        let activeMerchant;
         try {
-          verified = await readAccountQuery(verifyDeadline);
+          activeMerchant = await readActiveMerchant(verifyDeadline);
         } catch (error) {
-          return { status: "blocked", reason: `提交前接口复核失败：${error?.message || "查询身份无法确认"}` };
+          return { status: "blocked", reason: `提交前商户接口复核失败：${error?.message || "商户身份无法确认"}` };
         }
-        if (verified.count <= 0 || verified.count !== queryTracker.count ||
-          verified.merchantNo !== queryTracker.merchantNo ||
-          verified.merchantNo !== normalize(args.targetMerchantNo) ||
-          verified.filterSignature !== queryTracker.filterSignature) {
-          return { status: "blocked", reason: "提交前接口复核发现商户、查询条件或数据状态已变化；未申请导出。" };
+        if (activeMerchant.merchantNo !== queryTracker.merchantNo ||
+          activeMerchant.merchantId !== queryTracker.merchantId ||
+          activeMerchant.merchantNo !== normalize(args.targetMerchantNo)) {
+          return { status: "blocked", reason: "提交前商户复核发现当前商户身份已变化；未申请导出。" };
         }
-        const prepared = buildExportPayload(verified);
+        const prepared = buildExportPayload(queryTracker);
         if (prepared.error) return { status: "blocked", reason: prepared.error };
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 12000);
@@ -269,6 +277,9 @@
             }
             if (targetTaskIds.size && [...targetTaskIds].every((id) => rows.some((row) => row.id === id))) {
               return { status: "found", rows: rows.filter((row) => targetTaskIds.has(row.id)) };
+            }
+            if (args.latestOnly === true && !targetTaskIds.size) {
+              return { status: "found", rows };
             }
             if (page >= Number(data.list.totalPages)) {
               if (!targetTaskIds.size && rows.length !== Number(data.list.totalElements)) throw new Error("对账暂存任务分页不完整。");

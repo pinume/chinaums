@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 
-async function check(mode) {
+async function check(mode, reportType = "account-detail") {
   let now = new Date(2026, 9, 3).getTime();
   class Clock extends Date {
     constructor(...args) { super(...(args.length ? args : [now])); }
@@ -12,6 +12,10 @@ async function check(mode) {
   vm.runInContext(fs.readFileSync(`${__dirname}/../monthly-runner.js`, "utf8"), context);
 
   const merchant = "89813015722APT1";
+  const trade = reportType === "trade-audit";
+  const fileFor = (index) => trade
+    ? `MER_${merchant}_2026100300000${index}_yjhx.xlsx`
+    : `${merchant}_MX_2026100300000${index}.xlsx`;
   const tasks = [];
   const events = [];
   let month;
@@ -26,7 +30,7 @@ async function check(mode) {
       start: `2026-0${value}-01`,
       end: `2026-0${value}-28`
     })),
-    reportType: "account-detail",
+    reportType,
     gate: {},
     checkpoint: async () => {},
     sleep: async (milliseconds) => { now += milliseconds; },
@@ -37,7 +41,9 @@ async function check(mode) {
     },
     invoke: async (operation, args = {}) => {
       if (operation === "submitDialogState") return { status: "clear" };
-      if (operation === "query") return { status: "ready", count: 1, merchantNo: merchant };
+      if (operation === "query") return trade
+        ? { status: "ready", count: 1, merchantId: "internal-id" }
+        : { status: "ready", count: 1, merchantNo: merchant };
 
       if (operation === "snapshotExportTasks") {
         if (Array.isArray(args.taskIds)) {
@@ -47,15 +53,19 @@ async function check(mode) {
           if (mode === "identity-mismatch") {
             return { status: "found", rows: [{
               id: "2026-01",
-              fileName: `${merchant}_MX_20261003009999.xlsx`,
+              fileName: fileFor(9),
               statusCode: "ready"
             }] };
+          }
+          if (mode === "external-pending") {
+            return { status: "found", rows: [{ ...tasks[0], statusCode: "ready" }] };
           }
           return { status: "found", rows: [{
             ...tasks[0],
             statusCode: slotPolls > 1 ? "ready" : "pending"
           }] };
         }
+        assert.equal(args.latestOnly, true, "baseline and binding snapshots should use latestOnly");
         return { status: "found", rows: tasks.map((task) => ({ ...task })) };
       }
 
@@ -67,7 +77,7 @@ async function check(mode) {
         }
         tasks.push({
           id: month,
-          fileName: `${merchant}_MX_2026100300000${tasks.length + 1}.xlsx`,
+          fileName: fileFor(tasks.length + 1),
           statusCode: "pending"
         });
         return { status: "accepted", source: "api" };
@@ -98,8 +108,11 @@ async function check(mode) {
 }
 
 (async () => {
-  await check("normal");
-  await check("read-failure");
-  await check("identity-mismatch");
-  console.log("PASS: account slot wait polls exact task IDs through the API, releases early on generation progress, and falls back to backoff on uncertainty");
+  for (const reportType of ["account-detail", "trade-audit"]) {
+    await check("normal", reportType);
+    await check("read-failure", reportType);
+    await check("identity-mismatch", reportType);
+    await check("external-pending", reportType);
+  }
+  console.log("PASS: slot wait polls exact task IDs for both reports, releases early on progress, and keeps backoff on external pending or uncertainty");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

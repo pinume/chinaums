@@ -152,19 +152,16 @@ async function retentionStopsBeforeDownload() {
   for (const mode of ['accepted', 'multiple', 'merchant-mismatch', 'bad-id', 'old-task', 'no-new', 'read-error', 'duplicate-baseline', 'already-bound']) await reconcile(mode);
   for (const mode of ['normal', 'submit-timeout', 'reconcile-error', 'switch', 'missing-merchant', 'blocked', 'stop-query', 'stop-submit', 'stop-reconcile']) await monthly(mode);
   await retentionStopsBeforeDownload();
-  for (const names of [[fileName, null], [fileName, fileName]]) {
+  for (const submittedMonths of [
+    [{ remoteFileName: fileName, remoteTaskId: 'task-1' }, { remoteFileName: null, remoteTaskId: 'task-2' }],
+    [{ remoteFileName: fileName, remoteTaskId: 'task-1' }, { remoteFileName: fileName, remoteTaskId: 'task-1' }]
+  ]) {
     let calls = 0;
-    const submittedMonths = names.map(remoteFileName => ({remoteFileName}));
     await assert.rejects(context.CHINAUMS_DOWNLOAD_RUNNER.run({
       submittedMonths, startedAt: new Clock().toISOString(), merchantNo,
       invoke: async () => { calls++; }
-    }), names[1] ? /同一远端文件名/ : /缺少本月已确认的远端文件名/);
-    assert.equal(calls, 0, 'missing identity and timestamp must stop before opening or clicking');
+    }), submittedMonths[1].remoteFileName ? /同一暂存任务 ID/ : /缺少本月已确认的远端文件名/);
+    assert.equal(calls, 0, 'missing or duplicate task identity must stop before opening or clicking');
   }
-  const guard = source.slice(source.indexOf('  if (reportType === "trade-audit" && new Date().getFullYear()'), source.indexOf('  const isTradeAudit ='));
-  now = new Date(2027, 0, 1).getTime();
-  assert.throws(() => vm.runInContext(guard, context), /当前仅适配 2026/);
-  context.reportType = 'account-detail';
-  vm.runInContext(guard, context);
-  console.log('PASS: exact task identity, UNKNOWN safety, retention guard, user cancellation, merchant lock and 2026 gate');
+  console.log('PASS: exact task identity, UNKNOWN safety, retention guard, user cancellation and merchant lock');
 })().catch(error => { console.error(error); process.exitCode = 1; });

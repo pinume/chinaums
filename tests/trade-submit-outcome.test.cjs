@@ -8,15 +8,20 @@ async function check(response) {
   const context = vm.createContext({
     Date, URLSearchParams, AbortController, AbortSignal, setTimeout, clearTimeout,
     location: { protocol: "https:", hostname: "service.chinaums.com" },
-    localStorage: { getItem: () => "TEST_TOKEN", setItem() {} },
     fetch: async (url, options) => {
+      if (url === "/uisportal/merInfoUser/relMerList") {
+        return { ok: true, status: 200, json: async () => ({
+          respCode: "000000",
+          page: [{ mchntNo: "89813014812B1L3", userOrgCode: "merchant-id", mchntName: "测试商户", useState: "1" }]
+        }) };
+      }
       const payload = JSON.parse(options.body);
       let data;
       if (url.endsWith("/init")) {
         data = { success: true, code: "000000", data: "TEST_TOKEN" };
       } else if (url.endsWith("/queryList")) {
         data = { success: true, code: "000000", data: {
-          size: 500, current: 0, total: 1, pages: 1,
+          size: 1, current: 0, total: 1, pages: 1,
           list: [{ id: "row-1", mchntId: "merchant-id", transDate: payload.beginTransDate }]
         } };
       } else if (url.endsWith("/qryExportDtls")) {

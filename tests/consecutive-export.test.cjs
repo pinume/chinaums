@@ -15,7 +15,7 @@ async function check(mode, trade = false) {
   let submits = 0, accepted = 0, queries = 0, current, delayed = false;
   const throttles = new Map();
   const events = [];
-  const result = context.CHINAUMS_MONTHLY_RUNNER.run({months, gate: {},
+  const result = context.CHINAUMS_MONTHLY_RUNNER.run({months, reportType: trade ? 'trade-audit' : 'account-detail', gate: {},
     checkpoint: async () => {}, sleep: async ms => {now += ms;},
     transition: async e => {events.push({...e}); if(e.month) current = e.month;},
     invoke: async (operation, args) => {
@@ -44,7 +44,7 @@ async function check(mode, trade = false) {
           }
         }
         accepted++;
-        const stamp = '2026093012000' + accepted; // Both tasks fall inside the old ±2-second window.
+        const stamp = mode === 'same-second' ? '20260930120001' : ('2026093012000' + accepted);
         tasks.push({id:current,fileName:trade ? `MER_${merchant}_${stamp}_yjhx.xlsx` : `${merchant}_MX_${stamp}.xlsx`});
         if(mode === 'ambiguous') tasks.push({id:'concurrent',fileName:`${merchant}_MX_20260930120009.xlsx`});
         delayed = mode === 'delayed';
@@ -62,7 +62,8 @@ async function check(mode, trade = false) {
     const rows = await result;
     assert.equal(queries, months.length, 'each month queries exactly once, including when submissions are throttled');
     assert.equal(rows.length,2);
-    assert.equal(new Set(rows.map(r=>r.remoteFileName)).size,2);
+    if (mode === 'same-second') assert.equal(new Set(rows.map(r=>r.remoteFileName)).size,1);
+    else assert.equal(new Set(rows.map(r=>r.remoteFileName)).size,2);
     assert.deepEqual(Array.from(rows,r=>r.remoteTaskId),months.map(m=>m.key));
     if(mode==='throttle') {
       const waits=events.filter(e=>e.status==='WAITING_FOR_SLOT');
@@ -74,7 +75,7 @@ async function check(mode, trade = false) {
   }
 }
 (async()=>{
-  for(const trade of [false,true]) for(const mode of ['normal','delayed','throttle','ambiguous','baseline-error']) await check(mode,trade);
+  for(const trade of [false,true]) for(const mode of ['normal','same-second','delayed','throttle','ambiguous','baseline-error']) await check(mode,trade);
   await check('switch-id',true);
   console.log('PASS: direct submit preserves consecutive task IDs, delayed task binding, throttling, merchant ID changes');
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -59,6 +59,7 @@
         let snapshot;
         try {
           snapshot = await invoke("snapshotExportTasks", {
+            latestOnly: true,
             operationDeadline: Date.now() + Math.max(0, deadline - now())
           });
         } catch (error) {
@@ -74,7 +75,7 @@
           }
           if (added.length === 1) {
             const task = added[0];
-            const trade = unknown ? reportType === "trade-audit" : Boolean(activeMerchantId);
+            const trade = reportType === "trade-audit";
             const match = String(task.fileName || "").match(trade
               ? /^MER_([A-Z0-9]+)_\d{14}_yjhx\.xlsx$/i
               : /^([A-Z0-9]+)_MX_\d{14}(?:_[^.]*)?\.xlsx$/i);
@@ -82,16 +83,14 @@
               const createdAtMs = Date.parse(String(task.createdAt || "").replace(/-/g, "/"));
               const idValid = trade ? /^\d{32}$/.test(String(task.id || ""))
                 : /^[0-9a-f]{32}$/i.test(String(task.id || ""));
-              const alreadyBound = results.some((month) =>
-                month.remoteTaskId === task.id || month.remoteFileName === task.fileName);
+              const alreadyBound = results.some((month) => month.remoteTaskId === task.id);
               if (!idValid || !match || match[1].toUpperCase() !== merchantNo ||
                 !Number.isFinite(createdAtMs) || createdAtMs < attemptedAtMs - 2000 ||
                 createdAtMs > Date.now() + 2000 || alreadyBound) {
                 return { status: "unknown", reason: "唯一新增暂存任务的商户、时间或身份校验未通过；不自动重提。" };
               }
             } else if (!match || (activeMerchantNo && match[1].toUpperCase() !== activeMerchantNo) ||
-              (response.fileName && response.fileName !== task.fileName) ||
-              baselineRows.some((row) => row.fileName === task.fileName)) {
+              (response.fileName && response.fileName !== task.fileName)) {
               return { status: "unknown", reason: "新任务文件名或商户号无法确认；禁止重提。" };
             }
             return { status: "accepted", taskId: unknown ? String(task.id) : task.id, fileName: task.fileName,
@@ -168,7 +167,7 @@
       let submitted = false;
       while (!submitted) {
         await checkpoint();
-        const baseline = await invoke("snapshotExportTasks", {});
+        const baseline = await invoke("snapshotExportTasks", { latestOnly: true });
         if (baseline?.status !== "found" || !Array.isArray(baseline.rows)) throw new Error(`${month.key} 无法读取申请前暂存任务；未申请导出。`);
         const attemptedAt = new Date().toISOString();
         await transition({ month: month.key, status: "SUBMITTING", attemptedAt });
@@ -184,7 +183,7 @@
           throw new Error(`${month.key} 导出已锁定：${submit?.reason || "请求状态未确认"}`);
         }
 
-        const response = ["accepted", "throttled", "failed"].includes(submit?.status)
+        const response = ["accepted", "throttled"].includes(submit?.status)
           ? submit
           : { status: "unknown", reason: submit?.reason };
 
@@ -207,54 +206,53 @@
           const waitMs = Math.min(30000 * 2 ** (throttleAttempts - 1), 120000);
           await transition({ month: month.key, status: "WAITING_FOR_SLOT", retryInMs: waitMs, attempt: throttleAttempts });
           const end = now() + waitMs;
-          if (reportType === "account-detail") {
-            const submittedTasks = results.filter((item) => item.status === "SUBMITTED" &&
-              item.remoteTaskId && item.remoteFileName);
-            const taskIds = submittedTasks.map((item) => String(item.remoteTaskId));
-            let baselinePending = null;
-            let slotReleased = false;
-            try {
-              while (taskIds.length && now() < end) {
-                await checkpoint();
-                const snapshot = await invoke("snapshotExportTasks", {
-                  taskIds,
-                  operationDeadline: Date.now() + Math.min(15000, Math.max(0, end - now()))
-                });
-                if (snapshot?.status !== "found" || !Array.isArray(snapshot.rows)) break;
-                const byId = new Map(snapshot.rows.map((row) => [String(row.id || ""), row]));
-                const rows = submittedTasks.map((item) => byId.get(String(item.remoteTaskId)));
-                if (rows.some((row, index) => !row ||
-                  row.fileName !== submittedTasks[index].remoteFileName ||
-                  !["pending", "ready"].includes(row.statusCode))) break;
-                const pending = rows.filter((row) => row.statusCode === "pending").length;
-                await transition({ month: month.key, status: "WAITING_FOR_SLOT",
-                  retryInMs: Math.max(0, end - now()), attempt: throttleAttempts,
-                  pending, generated: rows.length - pending, slotSource: "api" });
-                if (pending === 0 || (baselinePending !== null && pending < baselinePending)) {
-                  slotReleased = true;
-                  break;
-                }
-                baselinePending = pending;
-                await sleep(Math.min(10000, Math.max(0, end - now())));
+          const submittedTasks = results.filter((item) => item.status === "SUBMITTED" &&
+            item.remoteTaskId && item.remoteFileName);
+          const taskIds = submittedTasks.map((item) => String(item.remoteTaskId));
+          let baselinePending = null;
+          let slotReleased = false;
+          try {
+            while (taskIds.length && now() < end) {
+              await checkpoint();
+              const snapshot = await invoke("snapshotExportTasks", {
+                taskIds,
+                operationDeadline: Date.now() + Math.min(15000, Math.max(0, end - now()))
+              });
+              if (snapshot?.status !== "found" || !Array.isArray(snapshot.rows)) break;
+              const byId = new Map(snapshot.rows.map((row) => [String(row.id || ""), row]));
+              const rows = submittedTasks.map((item) => byId.get(String(item.remoteTaskId)));
+              if (rows.some((row, index) => !row ||
+                row.fileName !== submittedTasks[index].remoteFileName ||
+                !["pending", "ready"].includes(row.statusCode))) break;
+              const pending = rows.filter((row) => row.statusCode === "pending").length;
+              await transition({ month: month.key, status: "WAITING_FOR_SLOT",
+                retryInMs: Math.max(0, end - now()), attempt: throttleAttempts,
+                pending, generated: rows.length - pending, slotSource: "api" });
+              // 若本轮首次探查时已无 pending，说明限流名额被外部任务占用；回退到退避等待而非零间隔重撞。
+              if (baselinePending === null && pending === 0) break;
+              if (baselinePending !== null && pending < baselinePending) {
+                slotReleased = true;
+                break;
               }
-            } catch (error) {
-              if (error?.message === "STOPPED_BY_USER") throw error;
-              // 接口读取失败时保留原有退避；服务器仍是下一次提交是否允许的最终判断。
+              baselinePending = pending;
+              const pollUntil = Math.min(end, now() + 4000);
+              while (now() < pollUntil) {
+                await checkpoint();
+                await sleep(Math.min(1000, pollUntil - now()));
+              }
             }
-            if (slotReleased || now() >= end) {
-              continue;
-            }
+          } catch (error) {
+            if (error?.message === "STOPPED_BY_USER") throw error;
+            // 接口读取失败时保留原有退避；服务器仍是下一次提交是否允许的最终判断。
+          }
+          if (slotReleased || now() >= end) {
+            continue;
           }
           while (now() < end) {
             await checkpoint();
             await sleep(Math.min(1000, end - now()));
           }
           continue;
-        }
-
-        if (response?.status === "failed") {
-          await setMonthState(month, "FAILED", { reason: response.message || "服务器明确拒绝了申请。" });
-          throw Object.assign(new Error(`${month.key} 导出失败：${response.message || "服务器返回明确失败"}`), { fallbackAllowed: true });
         }
 
         await transition({ month: month.key, status: "UNKNOWN", attemptedAt });

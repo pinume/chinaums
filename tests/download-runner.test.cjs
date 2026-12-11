@@ -173,11 +173,48 @@ async function checkTradeDirect() {
   }
   let calls = 0;
   await assert.rejects(globalThis.CHINAUMS_DOWNLOAD_RUNNER.run({
-    submittedMonths: [{ remoteFileName: fileName }, { remoteFileName: fileName }],
+    submittedMonths: [
+      { remoteFileName: fileName, remoteTaskId: "same-id" },
+      { remoteFileName: fileName, remoteTaskId: "same-id" }
+    ],
     startedAt: new Date().toISOString(),
     invoke: async () => { calls += 1; }
-  }), /同一远端文件名/);
+  }), /同一暂存任务 ID/);
   assert.equal(calls, 0);
+
+  // Two distinct tasks submitted in the same second share a remote filename and must both download by taskId.
+  const downloadedIds = [];
+  await globalThis.CHINAUMS_DOWNLOAD_RUNNER.run({
+    reportType: "account-detail",
+    merchantNo,
+    startedAt: new Date().toISOString(),
+    submittedMonths: [
+      { month: "2026-02", remoteFileName: fileName, remoteTaskId: "task-a", submittedAt: new Date(Date.now()).toISOString() },
+      { month: "2026-03", remoteFileName: fileName, remoteTaskId: "task-b", submittedAt: new Date(Date.now() + 100).toISOString() }
+    ],
+    gate: { allowed: true, merchantNo },
+    checkpoint: async () => {},
+    sleep: async () => {},
+    transition: async () => {},
+    invoke: async (operation, args) => {
+      if (operation === "snapshotExportTasks") {
+        return {
+          status: "found",
+          rows: [
+            { id: "task-a", fileName, taskStatus: "30", statusCode: "ready" },
+            { id: "task-b", fileName, taskStatus: "30", statusCode: "ready" }
+          ]
+        };
+      }
+      if (operation === "downloadTaskDirect") {
+        downloadedIds.push(args.taskId);
+        return { status: "download_requested", downloadId: downloadedIds.length };
+      }
+      if (operation === "confirmDownload") return { status: "download_completed", downloadId: args.downloadId };
+      throw new Error(operation);
+    }
+  });
+  assert.deepEqual(downloadedIds, ["task-a", "task-b"]);
   await checkTradeDirect();
   console.log("PASS: both reports use exact API task identity, direct task downloads, and Chrome completion confirmation");
 })().catch((error) => { console.error(error); process.exitCode = 1; })
