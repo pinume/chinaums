@@ -29,6 +29,10 @@
     if (expectedTasks.size !== expectedCount) {
       throw new Error("多个提交月份对应同一暂存任务 ID，不能安全等待生成。");
     }
+    const expectedFileNames = new Set(submittedMonths.map((month) => String(month.remoteFileName || "")));
+    if (expectedFileNames.size !== expectedCount) {
+      throw new Error("多个提交月份对应同一远端文件名，服务端可能已发生同名覆盖；停止下载，请手动核对。");
+    }
 
     const reportLabel = reportType === "trade-audit" ? "以旧换新" : "对账明细";
     if (reportType === "trade-audit" && !merchantNo) {

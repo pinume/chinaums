@@ -14,13 +14,28 @@ const setupContext = ({ onQuery, onSubmit, onSnapshot = rows => rows }) => {
     return elements.get(selector);
   };
 
+  let now = new Date(2026, 11, 12, 12, 0, 0).getTime();
+  class Clock extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  }
+
   let complete;
   const completed = new Promise((resolve) => { complete = resolve; });
 
   const context = vm.createContext({
-    URL, URLSearchParams, Date, Intl,
+    URL, URLSearchParams, Date: Clock, Intl,
     location: { search: "?tabId=1&reportType=trade-audit" },
-    window: { setTimeout, clearTimeout },
+    window: {
+      setTimeout: (fn, ms = 0) => {
+        if (ms <= 1000) {
+          now += ms;
+          return setImmediate(fn);
+        }
+        return setTimeout(fn, ms);
+      },
+      clearTimeout: (id) => { clearImmediate(id); clearTimeout(id); }
+    },
     document: { querySelector: element, createElement: element }
   });
 

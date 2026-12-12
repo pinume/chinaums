@@ -40,11 +40,11 @@ async function reconcile(mode) {
     const rows = mode === 'no-new' ? [{
       id: baselineId, fileName: `MER_${merchantNo}_20260930110000_yjhx.xlsx`, createdAt: '2026-09-30 11:00:00'
     }] : [{
-      id: taskId,
+      id: mode === 'duplicate-filename' && submits > 1 ? '20260930120005681550426941423618' : taskId,
       fileName: mode === 'merchant-mismatch'
         ? 'MER_OTHER_20260930120002_yjhx.xlsx'
         : fileName.replace('120001', '120002'),
-      createdAt: mode === 'old-task' ? '2026-09-30 11:59:00' : '2026-09-30 12:00:02'
+      createdAt: mode === 'old-task' ? '2026-09-30 11:59:00' : mode === 'duplicate-filename' && submits > 1 ? '2026-09-30 12:00:05' : '2026-09-30 12:00:02'
     }];
     if (mode === 'bad-id') rows[0].id = 'bad-id';
     if (mode === 'multiple') rows.push({
@@ -55,14 +55,14 @@ async function reconcile(mode) {
     return {status:'found', rows};
   };
   const run = context.CHINAUMS_MONTHLY_RUNNER.run({
-    months:mode === 'already-bound' ? [month, {...month, key:'2026-02'}] : [month], reportType:'trade-audit', gate:{}, invoke,
+    months:['already-bound', 'duplicate-filename'].includes(mode) ? [month, {...month, key:'2026-02'}] : [month], reportType:'trade-audit', gate:{}, invoke,
     checkpoint:async()=>{}, sleep:async ms=>{now+=ms;}, now:()=>now,
     transition:async event=>events.push({...event})
   });
   let result;
   if (mode === 'accepted') result = (await run)[0];
   else { await assert.rejects(run, /UNKNOWN/); result = events.at(-1); }
-  assert.equal(submits, mode === 'already-bound' ? 2 : 1, 'UNKNOWN must never replay a submission');
+  assert.equal(submits, ['already-bound', 'duplicate-filename'].includes(mode) ? 2 : 1, 'UNKNOWN must never replay a submission');
   if (mode === 'accepted') {
     assert.equal(result.status, 'SUBMITTED');
     assert.equal(result.remoteTaskId, taskId);
@@ -71,6 +71,7 @@ async function reconcile(mode) {
   } else {
     assert.equal(result.status, 'UNKNOWN', mode);
     if (mode === 'already-bound') assert.match(result.reason, /身份校验未通过/);
+    if (mode === 'duplicate-filename') assert.match(result.reason, /同名/);
     if (['read-error', 'no-new'].includes(mode)) {
       assert(now - new Date(2026, 8, 30, 12, 0, 1).getTime() >= 15000);
     }
@@ -149,7 +150,7 @@ async function retentionStopsBeforeDownload() {
 }
 
 (async () => {
-  for (const mode of ['accepted', 'multiple', 'merchant-mismatch', 'bad-id', 'old-task', 'no-new', 'read-error', 'duplicate-baseline', 'already-bound']) await reconcile(mode);
+  for (const mode of ['accepted', 'multiple', 'merchant-mismatch', 'bad-id', 'old-task', 'no-new', 'read-error', 'duplicate-baseline', 'already-bound', 'duplicate-filename']) await reconcile(mode);
   for (const mode of ['normal', 'submit-timeout', 'reconcile-error', 'switch', 'missing-merchant', 'blocked', 'stop-query', 'stop-submit', 'stop-reconcile']) await monthly(mode);
   await retentionStopsBeforeDownload();
   for (const submittedMonths of [

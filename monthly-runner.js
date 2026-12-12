@@ -27,10 +27,13 @@
     }];
   };
 
+  const SUBMIT_COOLDOWN_MS = 3000;
+
   const runMonths = async ({ months, reportType, invoke, gate, targetMerchantNo, checkpoint, sleep, transition, onMerchantVerified, now = () => Date.now() }) => {
     if (!Array.isArray(months) || !months.length) throw new Error("没有可执行的月份。");
     const results = [];
     let throttleAttempts = 0;
+    let lastSubmittedAt = null;
     let activeMerchantId = null;
     let activeMerchantNo = String(targetMerchantNo || gate?.merchantNo || "").replace(/[\s\u200B-\u200D\uFEFF]/g, "").toUpperCase();
 
@@ -79,6 +82,7 @@
             const match = String(task.fileName || "").match(trade
               ? /^MER_([A-Z0-9]+)_\d{14}_yjhx\.xlsx$/i
               : /^([A-Z0-9]+)_MX_\d{14}(?:_[^.]*)?\.xlsx$/i);
+            const duplicateFileName = results.some((item) => item.remoteTaskId && item.remoteFileName === task.fileName);
             if (unknown) {
               const createdAtMs = Date.parse(String(task.createdAt || "").replace(/-/g, "/"));
               const idValid = trade ? /^\d{32}$/.test(String(task.id || ""))
@@ -86,9 +90,13 @@
               const alreadyBound = results.some((month) => month.remoteTaskId === task.id);
               if (!idValid || !match || match[1].toUpperCase() !== merchantNo ||
                 !Number.isFinite(createdAtMs) || createdAtMs < attemptedAtMs - 2000 ||
-                createdAtMs > Date.now() + 2000 || alreadyBound) {
-                return { status: "unknown", reason: "唯一新增暂存任务的商户、时间或身份校验未通过；不自动重提。" };
+                createdAtMs > Date.now() + 2000 || alreadyBound || duplicateFileName) {
+                return { status: "unknown", reason: !alreadyBound && duplicateFileName
+                  ? "唯一新增暂存任务与本轮已有任务同名，服务端可能已发生覆盖；不自动重提。"
+                  : "唯一新增暂存任务的商户、时间或身份校验未通过；不自动重提。" };
               }
+            } else if (duplicateFileName) {
+              return { status: "unknown", reason: `新任务文件名 ${task.fileName} 与本轮已有任务重复，服务端可能已发生同名覆盖；禁止继续，请手动核对。` };
             } else if (!match || (activeMerchantNo && match[1].toUpperCase() !== activeMerchantNo) ||
               (response.fileName && response.fileName !== task.fileName)) {
               return { status: "unknown", reason: "新任务文件名或商户号无法确认；禁止重提。" };
@@ -167,6 +175,19 @@
       let submitted = false;
       while (!submitted) {
         await checkpoint();
+        // 服务端以秒级时间戳命名暂存文件，错开连续提交以避免同名文件互相覆盖。
+        const cooldownRemaining = lastSubmittedAt === null ? 0 : SUBMIT_COOLDOWN_MS - (now() - lastSubmittedAt);
+        if (cooldownRemaining > 0) {
+          const until = now() + cooldownRemaining;
+          let slept = 0;
+          while (now() < until && slept < cooldownRemaining) {
+            await checkpoint();
+            const step = Math.min(1000, until - now(), cooldownRemaining - slept);
+            await sleep(step);
+            slept += step;
+          }
+        }
+        await checkpoint();
         const baseline = await invoke("snapshotExportTasks", { latestOnly: true });
         if (baseline?.status !== "found" || !Array.isArray(baseline.rows)) throw new Error(`${month.key} 无法读取申请前暂存任务；未申请导出。`);
         const attemptedAt = new Date().toISOString();
@@ -196,6 +217,7 @@
           activeMerchantNo = binding.merchantNo;
           gate.merchantNo = activeMerchantNo;
           Object.assign(accepted, { remoteFileName: binding.fileName, remoteTaskId: binding.taskId });
+          lastSubmittedAt = now();
           await transition(accepted);
           if (onMerchantVerified) await onMerchantVerified(activeMerchantNo, "download-task");
           continue;
@@ -274,6 +296,7 @@
           });
           submitted = true;
           throttleAttempts = 0;
+          lastSubmittedAt = now();
           continue;
         }
         await setMonthState(month, "UNKNOWN", { attemptedAt, reason: reconciliation?.reason || "服务端是否接受申请无法确认，禁止自动重提。" });

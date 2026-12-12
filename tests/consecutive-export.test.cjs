@@ -13,10 +13,11 @@ const months = [1, 2].map(n => ({key: `2026-0${n}`, start: `2026-0${n}-01`, end:
 async function check(mode, trade = false) {
   const tasks = [{id: 'old', fileName: 'old.xlsx'}];
   let submits = 0, accepted = 0, queries = 0, current, delayed = false;
+  const submitTimes = [];
   const throttles = new Map();
   const events = [];
   const result = context.CHINAUMS_MONTHLY_RUNNER.run({months, reportType: trade ? 'trade-audit' : 'account-detail', gate: {},
-    checkpoint: async () => {}, sleep: async ms => {now += ms;},
+    checkpoint: async () => {}, sleep: async ms => {now += ms;}, now: () => now,
     transition: async e => {events.push({...e}); if(e.month) current = e.month;},
     invoke: async (operation, args) => {
       if(operation === 'query') {
@@ -35,6 +36,7 @@ async function check(mode, trade = false) {
       }
       if(operation === 'submitExport') {
         submits++;
+        submitTimes.push(now);
         if(trade) assert.equal(args.targetMerchantId,'internal-id');
         if(mode === 'throttle') {
           const attempts = throttles.get(current) || 0;
@@ -54,17 +56,19 @@ async function check(mode, trade = false) {
       throw new Error(operation);
     }
   });
-  if(['ambiguous','baseline-error','switch-id'].includes(mode)) {
-    await assert.rejects(result);
-    assert.equal(submits,mode === 'baseline-error' ? 0 : 1, 'uncertain accepted tasks must never be resubmitted');
-    if(mode === 'ambiguous') assert(events.some(e=>e.status==='SUBMITTED'));
+  if(['ambiguous','baseline-error','switch-id','same-second'].includes(mode)) {
+    await assert.rejects(result, mode === 'same-second' ? /同名覆盖/ : undefined);
+    assert.equal(submits, mode === 'baseline-error' ? 0 : mode === 'same-second' ? 2 : 1, 'uncertain accepted tasks must never be resubmitted');
+    if(mode === 'ambiguous' || mode === 'same-second') assert(events.some(e=>e.status==='SUBMITTED'));
   } else {
     const rows = await result;
     assert.equal(queries, months.length, 'each month queries exactly once, including when submissions are throttled');
     assert.equal(rows.length,2);
-    if (mode === 'same-second') assert.equal(new Set(rows.map(r=>r.remoteFileName)).size,1);
-    else assert.equal(new Set(rows.map(r=>r.remoteFileName)).size,2);
+    assert.equal(new Set(rows.map(r=>r.remoteFileName)).size,2);
     assert.deepEqual(Array.from(rows,r=>r.remoteTaskId),months.map(m=>m.key));
+    if(mode === 'normal') {
+      assert(submitTimes[1] - submitTimes[0] >= 3000, 'consecutive submissions must space out to avoid same-second filename overwrite');
+    }
     if(mode==='throttle') {
       const waits=events.filter(e=>e.status==='WAITING_FOR_SLOT');
       assert.equal(submits,7);

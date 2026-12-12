@@ -13,11 +13,25 @@ const element = (selector) => {
   });
   return elements.get(selector);
 };
+let now = Date.now();
+class Clock extends Date {
+  constructor(...args) { super(...(args.length ? args : [now])); }
+  static now() { return now; }
+}
 let complete;
 const completed = new Promise((resolve) => { complete = resolve; });
 const context = vm.createContext({
-  URL, URLSearchParams, Date, Intl, location: { search: trade ? "?tabId=1&reportType=trade-audit" : "?tabId=1" },
-  window: { setTimeout, clearTimeout },
+  URL, URLSearchParams, Date: Clock, Intl, location: { search: trade ? "?tabId=1&reportType=trade-audit" : "?tabId=1" },
+  window: {
+    setTimeout: (fn, ms = 0) => {
+      if (ms <= 1000) {
+        now += ms;
+        return setImmediate(fn);
+      }
+      return setTimeout(fn, ms);
+    },
+    clearTimeout: (id) => { clearImmediate(id); clearTimeout(id); }
+  },
   document: { querySelector: element, createElement: element }
 });
 vm.runInContext(fs.readFileSync(`${__dirname}/../site-config.js`, "utf8"), context);
@@ -102,11 +116,11 @@ context.chrome = {
       if (args[1] === "snapshotExportTasks") return [{result: {status: "found", rows: remoteTasks.map(task => ({...task}))}}];
       if (args[1] === "submitExport") {
         submits++;
-        const stamp = new Date().toISOString().slice(0,19).replace(/\D/g, "");
+        const stamp = new Clock().toISOString().slice(0,19).replace(/\D/g, "");
         remoteTasks.push({id: String(submits).padStart(32,"0"),
           fileName: trade ? `MER_${merchantNo}_${String(Number(stamp) + submits)}_yjhx.xlsx`
             : `${merchantNo}_MX_${stamp}_${submits}.xlsx`,
-          createdAt: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0,19).replace("T"," ")});
+          createdAt: new Clock(Clock.now() - new Clock().getTimezoneOffset() * 60000).toISOString().slice(0,19).replace("T"," ")});
         return [{result: {status: "unknown"}}];
       }
     }

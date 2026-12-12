@@ -182,9 +182,9 @@ async function checkTradeDirect() {
   }), /同一暂存任务 ID/);
   assert.equal(calls, 0);
 
-  // Two distinct tasks submitted in the same second share a remote filename and must both download by taskId.
-  const downloadedIds = [];
-  await globalThis.CHINAUMS_DOWNLOAD_RUNNER.run({
+  // Two distinct tasks sharing a remote filename indicate server-side overwrite and must stop before downloading.
+  let duplicateNameCalls = 0;
+  await assert.rejects(globalThis.CHINAUMS_DOWNLOAD_RUNNER.run({
     reportType: "account-detail",
     merchantNo,
     startedAt: new Date().toISOString(),
@@ -196,25 +196,9 @@ async function checkTradeDirect() {
     checkpoint: async () => {},
     sleep: async () => {},
     transition: async () => {},
-    invoke: async (operation, args) => {
-      if (operation === "snapshotExportTasks") {
-        return {
-          status: "found",
-          rows: [
-            { id: "task-a", fileName, taskStatus: "30", statusCode: "ready" },
-            { id: "task-b", fileName, taskStatus: "30", statusCode: "ready" }
-          ]
-        };
-      }
-      if (operation === "downloadTaskDirect") {
-        downloadedIds.push(args.taskId);
-        return { status: "download_requested", downloadId: downloadedIds.length };
-      }
-      if (operation === "confirmDownload") return { status: "download_completed", downloadId: args.downloadId };
-      throw new Error(operation);
-    }
-  });
-  assert.deepEqual(downloadedIds, ["task-a", "task-b"]);
+    invoke: async () => { duplicateNameCalls += 1; }
+  }), /同一远端文件名/);
+  assert.equal(duplicateNameCalls, 0);
   await checkTradeDirect();
   console.log("PASS: both reports use exact API task identity, direct task downloads, and Chrome completion confirmation");
 })().catch((error) => { console.error(error); process.exitCode = 1; })
