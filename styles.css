@@ -34,8 +34,14 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; }
 h1, h2, h3, h4, p { margin-top: 0; }
+
+@keyframes pulse-badge {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
 
 /* =========================================
    Popup Page
@@ -60,10 +66,6 @@ h1, h2, h3, h4, p { margin-top: 0; }
   border-radius: var(--radius-sm);
   font-size: 12px;
   color: #0369a1;
-}
-
-.active-run-banner[hidden] {
-  display: none;
 }
 
 .active-run-info {
@@ -173,12 +175,15 @@ h1, h2, h3, h4, p { margin-top: 0; }
 
 .status-line > span {
   color: var(--text-muted);
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .status-line strong {
   text-align: right;
   font-weight: 600;
   color: var(--text-main);
+  overflow-wrap: anywhere;
 }
 
 .status-positive,
@@ -477,10 +482,6 @@ button:disabled {
   box-shadow: var(--shadow-sm);
 }
 
-.export-result[hidden] {
-  display: none;
-}
-
 .export-result h2 {
   margin: 0 0 8px;
   font-size: 20px;
@@ -538,6 +539,26 @@ button:disabled {
   border-radius: 4px;
 }
 
+.status-badge-success {
+  color: #15803d;
+  background: #dcfce7;
+}
+
+.status-badge-warning {
+  color: #b45309;
+  background: #fef3c7;
+}
+
+.status-badge-danger {
+  color: #b91c1c;
+  background: #fee2e2;
+}
+
+.status-badge-neutral {
+  color: #475569;
+  background: #f1f5f9;
+}
+
 .gate-badge {
   font-size: 12px;
   font-weight: 500;
@@ -586,7 +607,7 @@ button:disabled {
   color: var(--text-main);
   font-weight: 600;
   line-height: 1.4;
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 .progress-section {
@@ -781,4 +802,8 @@ button:disabled {
   .target-badge { overflow-wrap: anywhere; }
   .progress-section { grid-template-columns: 1fr; gap: 8px; }
   .months-grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-dot, .badge-active { animation: none; }
 }

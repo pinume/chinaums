@@ -12,6 +12,7 @@ const elements = {
   status: document.querySelector("#export-status"),
   stage: document.querySelector("#export-stage"),
   month: document.querySelector("#export-month"),
+  monthLabel: document.querySelector("#export-month-label"),
   progress: document.querySelector("#export-progress"),
   downloadProgress: document.querySelector("#export-download-progress"),
   gate: document.querySelector("#export-gate"),
@@ -27,6 +28,7 @@ const elements = {
   log: document.querySelector("#export-log"),
   progressBar: document.querySelector("#export-progress-bar"),
   downloadProgressBar: document.querySelector("#export-download-progress-bar"),
+  monthsTitle: document.querySelector("#export-months-title"),
   monthsSummary: document.querySelector("#export-months-summary"),
   monthsGrid: document.querySelector("#export-months-grid")
 };
@@ -53,6 +55,34 @@ const statusLabels = {
   ALL_MONTHS_SUBMITTED: "所有月份申请完成", DOWNLOADING: "下载中",
   DOWNLOAD_REQUESTS_SENT: "所有文件下载完成", COMPLETED: "已完成",
   BLOCKED: "导出失败，流程已停止", STOPPED: "用户停止"
+};
+
+const statusTones = {
+  COMPLETED: "status-badge-success",
+  DOWNLOAD_REQUESTS_SENT: "status-badge-success",
+  PAUSED: "status-badge-warning",
+  WAITING_FOR_SLOT: "status-badge-warning",
+  WAITING_GENERATION: "status-badge-warning",
+  BLOCKED: "status-badge-danger",
+  STOPPED: "status-badge-neutral"
+};
+
+const stageLabels = {
+  GATING: "检查门户页面",
+  RUNNING: "运行中",
+  QUERYING: "正在查询数据并核对商户",
+  QUERY_READY: "查询完成，准备申请导出",
+  SUBMITTING: "正在向服务器提交导出申请",
+  SUBMITTED: "申请已接受，核对暂存任务",
+  WAITING_FOR_SLOT: "服务器限流，等待申请额度",
+  NO_DATA: "当期无数据，已跳过",
+  UNKNOWN: "提交结果待对账",
+  FAILED: "查询或申请失败",
+  ALL_MONTHS_SUBMITTED: "申请已全部提交，准备等待生成",
+  WAITING_GENERATION: "等待服务器生成文件",
+  DOWNLOAD_REQUESTED: "已发起下载，等待 Chrome 确认完成",
+  DOWNLOAD_COMPLETED: "文件下载完成，继续处理剩余文件",
+  DOWNLOAD_REQUESTS_SENT: "本轮所有文件已确认下载完成"
 };
 
 const renderResult = (status, error = "", submitted = 0, downloaded = 0) => {
@@ -116,10 +146,17 @@ const updateButtons = () => {
 
 const appendLog = (message) => {
   if (state?.logs.at(-1) === message) return;
+  const nearBottom = !elements.log ||
+    typeof elements.log.scrollHeight !== "number" ||
+    typeof elements.log.clientHeight !== "number" ||
+    (elements.log.scrollHeight - (elements.log.scrollTop || 0) - elements.log.clientHeight) <= 24;
   const item = document.createElement("li");
   item.textContent = `${new Intl.DateTimeFormat("zh-CN", { timeStyle: "medium" }).format(new Date())}　${message}`;
   elements.log.append(item);
-  if (elements.log) {
+  while (elements.log?.children?.length > 200) {
+    elements.log.firstElementChild?.remove?.();
+  }
+  if (elements.log && nearBottom) {
     elements.log.scrollTop = elements.log.scrollHeight;
   }
   if (state) {
@@ -136,24 +173,33 @@ const saveState = async () => {
 
 const renderState = () => {
   if (!state) return;
+  const isSingleRange = state.monthOrder?.length === 1 && !/^\d{4}-\d{1,2}$/.test(state.monthOrder[0] || "");
+  const isTerminal = ["COMPLETED", "BLOCKED", "STOPPED"].includes(state.status);
   elements.status.textContent = statusLabels[state.status] || "运行中";
-  elements.stage.textContent = state.stage || state.status || "—";
+  elements.status.className = statusTones[state.status]
+    ? `status-badge-lg ${statusTones[state.status]}`
+    : "status-badge-lg";
+  elements.stage.textContent = stageLabels[state.stage] || state.stage || "—";
   elements.month.textContent = state.currentMonth || "—";
+  if (elements.monthLabel) elements.monthLabel.textContent = isSingleRange ? "当前范围" : "当前月";
+  if (elements.monthsTitle) elements.monthsTitle.textContent = isSingleRange ? "导出范围明细" : "月份进度明细";
   const completed = Object.values(state.months || {}).filter((item) => ["SUBMITTED", "NO_DATA"].includes(item.status)).length;
   elements.progress.textContent = `${completed} / ${state.monthOrder.length}`;
   const submitted = Object.values(state.months || {}).filter((item) => item.status === "SUBMITTED").length;
   const downloadRequested = Object.values(state.months || {}).filter((item) => item.downloadStatus === "COMPLETED").length;
-  if (["COMPLETED", "WAITING_GENERATION", "DOWNLOADING", "DOWNLOAD_REQUESTS_SENT"].includes(state.status)) {
+  if (state.status === "COMPLETED" && submitted === 0) {
+    elements.downloadProgress.textContent = "本轮无数据，无需下载";
+  } else if (["COMPLETED", "WAITING_GENERATION", "DOWNLOADING", "DOWNLOAD_REQUESTS_SENT"].includes(state.status)) {
     elements.downloadProgress.textContent = state.status === "WAITING_GENERATION"
       ? `${downloadRequested} / ${submitted} 个文件已完成下载，等待剩余文件生成`
       : `${downloadRequested} / ${submitted} 个文件已完成下载`;
   } else if (submitted && ["BLOCKED", "STOPPED"].includes(state.status)) {
     elements.downloadProgress.textContent = `${downloadRequested} / ${submitted} 个文件已确认下载完成，流程已停止`;
   } else {
-    elements.downloadProgress.textContent = "所有月份申请完成后自动开始";
+    elements.downloadProgress.textContent = isSingleRange ? "申请完成后自动开始" : "所有月份申请完成后自动开始";
   }
   elements.gate.textContent = state.businessGate?.allowed ? (reportType === "trade-audit" ? "✓ 本轮任务匹配" : "✓ 查询结果匹配") : "待查询后核对";
-  elements.gate.className = state.businessGate?.allowed ? "status-positive" : "";
+  elements.gate.className = state.businessGate?.allowed ? "gate-badge status-positive" : "gate-badge";
   updateButtons();
   renderResult(state.status, state.error, submitted, downloadRequested);
 
@@ -169,7 +215,7 @@ const renderState = () => {
 
   if (elements.monthsGrid && state.monthOrder) {
     if (elements.monthsSummary) {
-      elements.monthsSummary.textContent = `${completed} / ${state.monthOrder.length} 月已处理`;
+      elements.monthsSummary.textContent = `${completed} / ${state.monthOrder.length} ${isSingleRange ? "项已处理" : "月已处理"}`;
     }
     const badgeMap = {
       PENDING: { label: "待处理", cls: "badge-pending" },
@@ -186,7 +232,7 @@ const renderState = () => {
     for (const monthKey of state.monthOrder) {
       const mData = state.months?.[monthKey] || {};
       const card = document.createElement("div");
-      const isCurrent = state.currentMonth === monthKey;
+      const isCurrent = !isTerminal && state.status !== "WAITING_GENERATION" && state.currentMonth === monthKey;
       const isDownloaded = mData.downloadStatus === "COMPLETED";
       const isDownloading = mData.downloadStatus === "REQUESTED";
       let badge = badgeMap[mData.status] || { label: mData.status || "待处理", cls: "badge-pending" };
@@ -196,6 +242,9 @@ const renderState = () => {
         badge = { label: "下载中…", cls: "badge-active" };
       } else if (state.status === "WAITING_GENERATION" && mData.status === "SUBMITTED") {
         badge = { label: "等待生成", cls: "badge-warning" };
+      }
+      if (state.status === "PAUSED" && badge.cls === "badge-active") {
+        badge = { label: "已暂停", cls: "badge-warning" };
       }
       const monthLabel = /^\d{4}-\d{1,2}$/.test(monthKey)
         ? `${monthKey.slice(5)}月`
@@ -401,7 +450,7 @@ const run = async () => {
   const gate = await verifyPortalTab();
   state.businessGate = { allowed: false, merchantNo: null, source: "awaiting-query-result" };
   elements.gate.textContent = "待查询后核对";
-  elements.gate.className = "";
+  elements.gate.className = "gate-badge";
   appendLog(`本轮报表：${reportType === "trade-audit" ? "已上传明细" : "交易明细"}。`);
   if (isTradeAudit) {
     appendLog("优先尝试全年导出；若服务端限制跨度则自动切换按月导出兜底。");
@@ -524,6 +573,7 @@ if (elements.downloadSubmitted) {
   });
 }
 if (elements.copyLog) {
+  let copyResetTimer = null;
   elements.copyLog.addEventListener("click", async () => {
     try {
       const items = Array.from(elements.log?.querySelectorAll("li") || []);
@@ -532,10 +582,10 @@ if (elements.copyLog) {
         : (state?.logs || []).join("\n");
       if (!text) return;
       await navigator.clipboard.writeText(text);
-      const originalText = elements.copyLog.textContent;
       elements.copyLog.textContent = "已复制 ✓";
-      setTimeout(() => {
-        if (elements.copyLog) elements.copyLog.textContent = originalText;
+      clearTimeout(copyResetTimer);
+      copyResetTimer = setTimeout(() => {
+        if (elements.copyLog) elements.copyLog.textContent = "复制日志";
       }, 2000);
     } catch (err) {
       console.error("复制日志失败", err);

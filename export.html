@@ -30,7 +30,7 @@
           <div class="overview-status-line">
             <strong id="export-status" class="status-badge-lg">等待启动</strong>
             <span id="export-gate" class="gate-badge">待核对</span>
-            <span class="month-chip">当前月: <strong id="export-month">—</strong></span>
+            <span class="month-chip"><span id="export-month-label">当前月</span>: <strong id="export-month">—</strong></span>
           </div>
           <div class="details-actions">
             <button id="export-download-submitted" class="primary-button" type="button" hidden>下载已提交文件</button>
@@ -65,7 +65,7 @@
 
         <div class="months-subcard">
           <div class="months-header-compact">
-            <span class="months-title">月份进度明细</span>
+            <span id="export-months-title" class="months-title">月份进度明细</span>
             <span id="export-months-summary" class="months-summary-badge">0 / 0</span>
           </div>
           <div id="export-months-grid" class="months-grid"></div>
